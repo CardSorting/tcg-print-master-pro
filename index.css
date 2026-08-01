@@ -1,0 +1,191 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap');
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #f6f5f1;
+    color: #121418;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Space Grotesk', sans-serif;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', monospace;
+  }
+
+  /* Custom Press-Grade Range Sliders */
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  input[type="range"]::-webkit-slider-runnable-track {
+    background: #dcd9d1;
+    border: 1px solid #b8b3a8;
+    height: 6px;
+    border-radius: 3px;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    margin-top: -5px;
+    background: #121418;
+    border: 2px solid #C89B3C;
+    height: 16px;
+    width: 16px;
+    border-radius: 50%;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    transition: transform 0.1s ease;
+  }
+
+  input[type="range"]::-webkit-slider-thumb:hover {
+    transform: scale(1.15);
+    background: #d9381e;
+  }
+
+  /* Custom Press Select Dropdown Styling */
+  select {
+    background-image: url("data:image/svg+xml;utf8,<svg fill='%23121418' height='16' viewBox='0 0 24 24' width='16' xmlns='http://www.w3.org/2000/svg'><path d='M7 10l5 5 5-5z'/></svg>");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    padding-right: 28px !important;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+}
+
+/* Draft Board Grid Canvas Background */
+.bg-draft-grid {
+  background-color: #edebe4;
+  background-image: 
+    radial-gradient(#c5c2b8 1.2px, transparent 1.2px), 
+    radial-gradient(#c5c2b8 1.2px, #edebe4 1.2px);
+  background-size: 24px 24px;
+  background-position: 0 0, 12px 12px;
+}
+
+/* Subtle Graph Paper Lines */
+.bg-graph-paper {
+  background-color: #f6f5f1;
+  background-image: 
+    linear-gradient(to right, rgba(0, 0, 0, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Archival Paper Texture */
+.bg-paper-warm {
+  background-color: #fbfaf6;
+}
+
+.bg-press-dark {
+  background-color: #121418;
+}
+
+/* Paper Sheet Shadow */
+.shadow-paper {
+  box-shadow: 
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 4px 12px rgba(0, 0, 0, 0.06),
+    0 16px 32px -8px rgba(0, 0, 0, 0.08);
+}
+
+.shadow-paper-hover {
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.shadow-paper-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: 
+    0 2px 4px rgba(0, 0, 0, 0.05),
+    0 8px 24px rgba(0, 0, 0, 0.08),
+    0 24px 48px -12px rgba(0, 0, 0, 0.12);
+}
+
+/* Tactile Craft Button Active State */
+.btn-tactile {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: all 0.12s ease-out;
+}
+
+.btn-tactile:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+/* Craft Stamp Badge */
+.stamp-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+/* Letterpress Debossed Text Utility */
+.text-letterpress {
+  text-shadow: 0 1px 1px rgba(255, 255, 255, 0.9), 0 -1px 1px rgba(0, 0, 0, 0.12);
+}
+
+/* Foil Stamp Finishes */
+.foil-badge-gold {
+  background: linear-gradient(135deg, #bf953f 0%, #fcf6ba 25%, #b38728 50%, #fbf5b7 75%, #aa771c 100%);
+  color: #121418;
+  font-weight: 800;
+  border: 1px solid #785210;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.foil-badge-silver {
+  background: linear-gradient(135deg, #999 0%, #e6e6e6 25%, #888 50%, #fff 75%, #777 100%);
+  color: #121418;
+  font-weight: 800;
+  border: 1px solid #555;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+/* Industrial Tag Style */
+.paper-tag {
+  background-color: #fbfaf6;
+  border: 1px solid #d1ccc0;
+  position: relative;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+/* Custom Scrollbar for Studio Controls */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #b5b0a3;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #8e897c;
+}
+
+/* Hide scrollbar for clean horizontal tabs */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
