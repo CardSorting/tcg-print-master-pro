@@ -34,8 +34,8 @@ const CATALOG_PRODUCTS: CatalogProduct[] = [
   {
     id: 'standard',
     name: 'Standard TCG Card',
-    dims: '2.5" × 3.5" (63.5 × 88.9 mm)',
-    desc: 'Perfect for Magic: The Gathering, Pokémon, Lorcana & Custom TCG Decks.',
+    dims: '2.8" × 3.8" (71.1 × 96.5 mm)',
+    desc: 'Perfect for Magic: The Gathering, Pokémon, Lorcana & Custom TCG Decks (+0.3" extended canvas).',
     category: 'cards',
     templateType: 'trading-card',
     badge: 'POPULAR',
@@ -43,10 +43,10 @@ const CATALOG_PRODUCTS: CatalogProduct[] = [
     imageBg: 'bg-stone-900',
     icon: RectangleVertical,
     specs: {
-      dpiPixels: '750 × 1050 px @ 300 DPI',
+      dpiPixels: '840 × 1140 px @ 300 DPI',
       letterYield: '9 cards / sheet (3×3)',
       superBYield: '24 cards / sheet (4×6)',
-      bleedRec: '0.2" (0.2" duplex bleed allowance)'
+      bleedRec: '0.35" (0.35" duplex bleed allowance)'
     }
   },
   {

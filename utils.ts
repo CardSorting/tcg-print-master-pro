@@ -6,10 +6,10 @@ import { CardData, PrintSettings, PreflightReport, PreflightItem, PageSize } fro
  * Reduces raw, megabyte-heavy camera/phone uploads to highly efficient printed-resolution JPEG assets,
  * keeping the DOM lightweight to prevent the printer buffer from choking on 30MB+ base64 blobs.
  */
-export function compressImage(dataUrl: string, maxWidth = 1200, maxHeight = 1200, quality = 0.85): Promise<string> {
+export function compressImage(dataUrl: string, maxWidth = 900, maxHeight = 900, quality = 0.78): Promise<string> {
   return new Promise((resolve) => {
     // If not a standard data URI or already lightweight SVG / short string, skip compressing
-    if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 50000) {
+    if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 20000) {
       resolve(dataUrl);
       return;
     }
@@ -130,236 +130,6 @@ export function getDuplexMirroredCards<T>(
   return result;
 }
 
-export interface CornerOffsets {
-  tlX: number; tlY: number;
-  trX: number; trY: number;
-  blX: number; blY: number;
-  brX: number; brY: number;
-}
-
-/**
- * Calculates global duplex alignment settings (X/Y offset, skew angle, and scale percentages)
- * from 4-corner offset readings (Top-Left, Top-Right, Bottom-Left, Bottom-Right) using affine matrix geometry
- * and optional mechanical reference origin (Center, Gripper Lead Edge, Side-Lay).
- */
-export function calculateAffineDuplexMatrix(corners: CornerOffsets, referenceOrigin: string = 'center') {
-  let avgX = (corners.tlX + corners.trX + corners.blX + corners.brX) / 4;
-  let avgY = (corners.tlY + corners.trY + corners.blY + corners.brY) / 4;
-
-  if (referenceOrigin === 'gripper-lead' || referenceOrigin === 'top-left') {
-    avgX = corners.tlX;
-    avgY = corners.tlY;
-  } else if (referenceOrigin === 'top-right') {
-    avgX = corners.trX;
-    avgY = corners.trY;
-  } else if (referenceOrigin === 'bottom-left') {
-    avgX = corners.blX;
-    avgY = corners.blY;
-  } else if (referenceOrigin === 'side-lay') {
-    avgX = (corners.tlX + corners.blX) / 2;
-    avgY = (corners.tlY + corners.blY) / 2;
-  }
-
-  // Rotational skew derived from top-to-bottom and left-to-right differential slope
-  const deltaTopY = corners.trY - corners.tlY;
-  const deltaBotY = corners.brY - corners.blY;
-  const avgSlopeY = (deltaTopY + deltaBotY) / 2;
-
-  // Nominal sheet width ratio assumption for degree estimation (approx 200mm)
-  const skewRad = Math.atan2(avgSlopeY, 200);
-  const skewDeg = skewRad * (180 / Math.PI);
-
-  // Scale distortion calculation
-  const horizDistTop = corners.trX - corners.tlX;
-  const horizDistBot = corners.brX - corners.blX;
-  const vertDistLeft = corners.blY - corners.tlY;
-  const vertDistRight = corners.brY - corners.trY;
-
-  const scaleXDelta = ((horizDistBot - horizDistTop) / 200) * 100;
-  const scaleYDelta = ((vertDistRight - vertDistLeft) / 280) * 100;
-
-  return {
-    offsetX: Math.round(avgX * 100) / 100,
-    offsetY: Math.round(avgY * 100) / 100,
-    skewAngle: Math.round(skewDeg * 20) / 20, // 0.05 deg precision
-    scaleX: Math.round((100 + scaleXDelta * 0.1) * 10) / 10,
-    scaleY: Math.round((100 + scaleYDelta * 0.1) * 10) / 10,
-  };
-}
-
-/**
- * Calculates X/Y duplex calibration shift compensation based on physical caliper or ruler measurements
- * of front-side vs back-side crop mark distances to sheet edge.
- */
-export function calculateCaliperOffset(
-  frontDistX: number,
-  backDistX: number,
-  frontDistY: number,
-  backDistY: number,
-  unit: 'mm' | 'in' = 'mm'
-): { offsetX: number; offsetY: number } {
-  const scale = unit === 'in' ? 25.4 : 1.0;
-  const fxMm = frontDistX * scale;
-  const bxMm = backDistX * scale;
-  const fyMm = frontDistY * scale;
-  const byMm = backDistY * scale;
-
-  const offsetX = Math.round((fxMm - bxMm) * 100) / 100;
-  const offsetY = Math.round((fyMm - byMm) * 100) / 100;
-
-  return { offsetX, offsetY };
-}
-
-export interface AutoDuplexCalibrationResult {
-  offsetX: number;
-  offsetY: number;
-  skewAngle: number;
-  scaleX: number;
-  scaleY: number;
-  referenceOrigin: 'center' | 'gripper-lead' | 'side-lay' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
-  substrateStock: 'paper-80lb' | 'cover-100lb' | 'c2s-12pt' | 'linen-300gsm' | 'artboard-350gsm' | 'pvc-12pt';
-  confidenceScore: number;
-  rationale: string;
-}
-
-/**
- * Intelligent Auto-Calibration Prepress Engine:
- * Calculates automated duplex alignment compensation (offsets, skew angle, thermal fuser scale contraction,
- * and mechanical reference origin) based on press model, substrate stock, sheet size, and binding style.
- */
-export function autoCalculateDuplexCalibration(settings: Partial<PrintSettings>): AutoDuplexCalibrationResult {
-  const pressId = settings.duplexPressModel || 'generic';
-  const stock = (settings.duplexSubstrateStock || (settings.stockProfile === 'artboard-350' ? 'artboard-350gsm' : settings.stockProfile === 'pvc-12pt' ? 'pvc-12pt' : 'c2s-12pt')) as AutoDuplexCalibrationResult['substrateStock'];
-  const isLandscape = settings.sheetOrientation === 'landscape';
-  const binding = settings.duplexBinding || 'long-edge';
-
-  let offsetX = 0.0;
-  let offsetY = 0.0;
-  let skewAngle = 0.0;
-  let scaleX = 100.0;
-  let scaleY = 100.0;
-  let referenceOrigin: AutoDuplexCalibrationResult['referenceOrigin'] = 'gripper-lead';
-  let confidenceScore = 95;
-  let rationale = '';
-
-  // Thermal Fuser Scale Factor based on Substrate Weight
-  let thermalFuserShrinkY = 0.0;
-  if (stock === 'paper-80lb') {
-    thermalFuserShrinkY = 0.35; // Light text stock shrinks more in heat
-  } else if (stock === 'cover-100lb') {
-    thermalFuserShrinkY = 0.15;
-  } else if (stock === 'c2s-12pt') {
-    thermalFuserShrinkY = 0.10;
-  } else if (stock === 'artboard-350gsm') {
-    thermalFuserShrinkY = 0.05;
-  } else if (stock === 'pvc-12pt') {
-    thermalFuserShrinkY = 0.0; // Synthetic PVC does not absorb water/shrink
-  }
-
-  // Press-specific mechanical characteristics
-  if (pressId.includes('indigo')) {
-    offsetX = 0.0;
-    offsetY = -0.1;
-    skewAngle = 0.0;
-    scaleX = 100.0;
-    scaleY = Math.round((100.0 - thermalFuserShrinkY * 0.5) * 100) / 100;
-    referenceOrigin = 'center';
-    confidenceScore = 99;
-    rationale = `HP Indigo LEP liquid ink 1:1 near-zero distortion on ${stock}. Applied -0.1mm Y micro-shift & ${scaleY}% fuser scale.`;
-  } else if (pressId.includes('heidelberg') || pressId.includes('primefire')) {
-    offsetX = 0.0;
-    offsetY = 0.0;
-    skewAngle = 0.0;
-    scaleX = 100.0;
-    scaleY = 100.0;
-    referenceOrigin = 'gripper-lead';
-    confidenceScore = 99;
-    rationale = `Heidelberg optical front register & mechanical side lay active. Perfect 100% 1:1 zero offset.`;
-  } else if (pressId.includes('xerox') || pressId.includes('iridesse') || pressId.includes('versant')) {
-    offsetX = 0.0;
-    offsetY = -0.3;
-    skewAngle = 0.0;
-    scaleX = 100.0;
-    scaleY = Math.round((100.0 - (0.15 + thermalFuserShrinkY)) * 100) / 100;
-    referenceOrigin = 'side-lay';
-    confidenceScore = 96;
-    rationale = `Xerox EA toner low-heat profile on ${stock}. Auto-compensated ${scaleY}% vertical fuser contraction & -0.3mm Y shift.`;
-  } else if (pressId.includes('canon')) {
-    offsetX = 0.15;
-    offsetY = 0.10;
-    skewAngle = -0.05;
-    scaleX = 100.0;
-    scaleY = Math.round((100.0 - (0.10 + thermalFuserShrinkY * 0.5)) * 100) / 100;
-    referenceOrigin = 'gripper-lead';
-    confidenceScore = 97;
-    rationale = `Canon imagePRESS active air-suction POD feeder. Auto-compensated +0.15mm X / +0.1mm Y with -0.05° skew correction.`;
-  } else if (pressId.includes('konica') || pressId.includes('accurio')) {
-    offsetX = -0.10;
-    offsetY = 0.30;
-    skewAngle = 0.05;
-    scaleX = 100.0;
-    scaleY = Math.round((100.0 - (0.20 + thermalFuserShrinkY * 0.5)) * 100) / 100;
-    referenceOrigin = 'side-lay';
-    confidenceScore = 96;
-    rationale = `Konica Minolta AccurioPress gate skew profile. Auto-applied -0.1mm X / +0.3mm Y shift with +0.05° gate correction.`;
-  } else if (pressId.includes('ricoh')) {
-    offsetX = 0.25;
-    offsetY = -0.15;
-    skewAngle = 0.0;
-    scaleX = 100.0;
-    scaleY = Math.round((100.0 - (0.10 + thermalFuserShrinkY * 0.5)) * 100) / 100;
-    referenceOrigin = 'gripper-lead';
-    confidenceScore = 96;
-    rationale = `Ricoh Pro Graphic Arts elastic fuser profile. Auto-compensated +0.25mm X / -0.15mm Y shift.`;
-  } else if (pressId.includes('desktop')) {
-    offsetX = -0.50;
-    offsetY = 0.50;
-    skewAngle = 0.20;
-    scaleX = 100.0;
-    scaleY = 99.70;
-    referenceOrigin = 'top-left';
-    confidenceScore = 88;
-    rationale = `Standard desktop laser high thermal fuser shrink on ${stock}. Auto-compensated -0.5mm X / +0.5mm Y & 99.7% scale Y.`;
-  } else if (pressId.includes('fargo') || pressId.includes('zebra') || pressId.includes('evolis') || pressId.includes('magicard') || pressId.includes('datacard')) {
-    offsetX = 0.0;
-    offsetY = 0.0;
-    skewAngle = 0.0;
-    scaleX = 100.0;
-    scaleY = 100.0;
-    referenceOrigin = 'center';
-    confidenceScore = 99;
-    rationale = `Dedicated Thermal Dye-Sublimation / Retransfer ID Card Printer profile (${pressId}). Direct 100% 1:1 precision on PVC card stock.`;
-  } else {
-    // Generic / Fallback
-    offsetX = 0.0;
-    offsetY = 0.0;
-    skewAngle = 0.0;
-    scaleX = 100.0;
-    scaleY = Math.round((100.0 - thermalFuserShrinkY) * 100) / 100;
-    referenceOrigin = 'gripper-lead';
-    confidenceScore = 92;
-    rationale = `Generic prepress auto-calibration on ${stock}. Calculated nominal ${scaleY}% fuser scale compensation.`;
-  }
-
-  // Adjust for Work-and-Tumble / Short-Edge binding flip compensation if needed
-  if (binding === 'short-edge' && !isLandscape) {
-    offsetY = -offsetY; // Invert vertical shift for short-edge tumble flip
-    skewAngle = -skewAngle;
-  }
-
-  return {
-    offsetX,
-    offsetY,
-    skewAngle,
-    scaleX,
-    scaleY,
-    referenceOrigin,
-    substrateStock: stock,
-    confidenceScore,
-    rationale
-  };
-}
-
 /**
  * Calculates horizontal paper creep compensation displacement (in mm and inches)
  * based on paper stock caliper thickness, signature sheet layer, and binding style.
@@ -384,97 +154,6 @@ export function calculateSignatureCreep(
   };
 }
 
-export function generateDuplexCalibrationCards(slotsPerPage: number): { id: string; imageUrl: string; title: string }[] {
-  // Generate SVG Data URI for Vernier optical calibration target
-  const createTargetSvg = (slotNum: number, isBack: boolean) => {
-    // Generate Vernier tick marks for X and Y axes (-5 to +5 mm)
-    let vernierTicksX = '';
-    let vernierTicksY = '';
-
-    const tickSpacing = 10; // 10px per mm step on 300x420 canvas
-    const cx = 150;
-    const cy = 210;
-
-    for (let mm = -5; mm <= 5; mm++) {
-      const xPos = cx + mm * tickSpacing;
-      const yPos = cy + mm * tickSpacing;
-
-      const strokeCol = mm === 0 ? (isBack ? '#059669' : '#2563eb') : '#64748b';
-      const tickH = mm === 0 ? 16 : (mm % 5 === 0 ? 12 : 6);
-      const fontSize = mm === 0 ? '11' : '8.5';
-      const label = mm > 0 ? `+${mm}` : `${mm}`;
-
-      // X axis ticks
-      vernierTicksX += `
-        <line x1="${xPos}" y1="${cy - tickH/2}" x2="${xPos}" y2="${cy + tickH/2}" stroke="${strokeCol}" stroke-width="${mm === 0 ? 2 : 1}"/>
-        ${mm !== 0 ? `<text x="${xPos}" y="${cy + 18}" font-family="monospace" font-size="${fontSize}" fill="${strokeCol}" text-anchor="middle" font-weight="bold">${label}</text>` : ''}
-      `;
-
-      // Y axis ticks
-      vernierTicksY += `
-        <line x1="${cx - tickH/2}" y1="${yPos}" x2="${cx + tickH/2}" y2="${yPos}" stroke="${strokeCol}" stroke-width="${mm === 0 ? 2 : 1}"/>
-        ${mm !== 0 ? `<text x="${cx + 18}" y="${yPos + 3}" font-family="monospace" font-size="${fontSize}" fill="${strokeCol}" text-anchor="start" font-weight="bold">${label}</text>` : ''}
-      `;
-    }
-
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="420" viewBox="0 0 300 420" style="background:#f8fafc;">
-      <rect x="5" y="5" width="290" height="410" fill="none" stroke="${isBack ? '#10b981' : '#3b82f6'}" stroke-width="2" stroke-dasharray="4,4"/>
-      
-      <!-- Grid Hairlines -->
-      <line x1="150" y1="20" x2="150" y2="400" stroke="${isBack ? '#10b981' : '#3b82f6'}" stroke-width="1.5" stroke-dasharray="2,2"/>
-      <line x1="20" y1="210" x2="280" y2="210" stroke="${isBack ? '#10b981' : '#3b82f6'}" stroke-width="1.5" stroke-dasharray="2,2"/>
-      
-      <!-- Vernier Ticks -->
-      ${vernierTicksX}
-      ${vernierTicksY}
-
-      <!-- Concentric Target Circles -->
-      <circle cx="150" cy="210" r="70" fill="none" stroke="${isBack ? '#059669' : '#2563eb'}" stroke-width="1" stroke-dasharray="3,3"/>
-      <circle cx="150" cy="210" r="40" fill="none" stroke="${isBack ? '#059669' : '#2563eb'}" stroke-width="1.5"/>
-      <circle cx="150" cy="210" r="15" fill="none" stroke="${isBack ? '#059669' : '#2563eb'}" stroke-width="2"/>
-      <circle cx="150" cy="210" r="3.5" fill="${isBack ? '#059669' : '#2563eb'}"/>
-
-      <!-- Corner Calibration Crosshairs & Skew Lines -->
-      <path d="M20,20 L40,20 M30,10 L30,30" stroke="#334155" stroke-width="1.5"/>
-      <path d="M260,20 L280,20 M270,10 L270,30" stroke="#334155" stroke-width="1.5"/>
-      <path d="M20,400 L40,400 M30,390 L30,410" stroke="#334155" stroke-width="1.5"/>
-      <path d="M260,400 L280,400 M270,390 L270,410" stroke="#334155" stroke-width="1.5"/>
-      
-      <!-- Header Banner -->
-      <rect x="25" y="25" width="250" height="55" rx="6" fill="${isBack ? '#ecfdf5' : '#eff6ff'}" stroke="${isBack ? '#a7f3d0' : '#bfdbfe'}" stroke-width="1"/>
-      <text x="150" y="46" font-family="sans-serif" font-size="13" font-weight="900" fill="${isBack ? '#047857' : '#1d4ed8'}" text-anchor="middle" letter-spacing="0.5">
-        ${isBack ? 'VERNIER DUPLEX BACK TARGET' : 'VERNIER DUPLEX FRONT TARGET'}
-      </text>
-      <text x="150" y="66" font-family="monospace" font-size="11" font-weight="bold" fill="#475569" text-anchor="middle">
-        SLOT #${slotNum} • ${isBack ? 'EVEN PAGE (PAGE 2)' : 'ODD PAGE (PAGE 1)'}
-      </text>
-
-      <!-- Footer Instructions -->
-      <rect x="25" y="340" width="250" height="60" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
-      <text x="150" y="358" font-family="sans-serif" font-size="9.5" font-weight="bold" fill="#1e293b" text-anchor="middle">
-        VERNIER ALIGNMENT INSTRUCTIONS:
-      </text>
-      <text x="150" y="373" font-family="sans-serif" font-size="8.5" fill="#475569" text-anchor="middle">
-        1. Hold sheet to light &amp; align FRONT center (0).
-      </text>
-      <text x="150" y="388" font-family="sans-serif" font-size="8.5" fill="#475569" text-anchor="middle">
-        2. Read matching BACK tick mark number (-5 to +5 mm).
-      </text>
-    </svg>`;
-    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-  };
-
-  return Array.from({ length: slotsPerPage * 2 }).map((_, i) => {
-    const slotNum = (i % slotsPerPage) + 1;
-    const isBack = i >= slotsPerPage;
-    return {
-      id: `calib-${i + 1}`,
-      imageUrl: createTargetSvg(slotNum, isBack),
-      title: `Calib ${slotNum}`
-    };
-  });
-}
-
 export function getLayoutSpecs(
   pageSize: string,
   sheetOrientation: 'portrait' | 'landscape',
@@ -484,7 +163,10 @@ export function getLayoutSpecs(
   gap: number,
   bleed: number = 0.2,
   cardFormat?: string,
-  printLayoutMode?: 'sheet' | 'single'
+  printLayoutMode?: 'sheet' | 'single',
+  customCardWidth?: number,
+  customCardHeight?: number,
+  cardsPerPage?: 'auto' | 1 | 2 | 3
 ): LayoutSpecs {
   // 1. Base Paper Dimensions (inches)
   let baseWidth = 8.5;
@@ -493,8 +175,10 @@ export function getLayoutSpecs(
     baseWidth = 8.5;
     baseHeight = 11;
   } else if (pageSize === 'A4') {
-    baseWidth = 8.27; // 210mm
-    baseHeight = 11.69; // 297mm
+    // Keep metric sheets exact so the fixed duplex target span and rendered page
+    // use the same physical geometry instead of rounded inch approximations.
+    baseWidth = 210 / 25.4;
+    baseHeight = 297 / 25.4;
   } else if (pageSize === 'Photo4x6') {
     baseWidth = 4;
     baseHeight = 6;
@@ -517,10 +201,13 @@ export function getLayoutSpecs(
 
   // 2. Card Dimensions (Trim Size)
   const activeFormat = cardFormat || templateType;
-  let cardWidth = 2.5;
-  let cardHeight = 3.5;
+  let cardWidth = 2.8;
+  let cardHeight = 3.8;
 
-  if (activeFormat === 'large-button') {
+  if (customCardWidth && customCardHeight) {
+    cardWidth = customCardWidth;
+    cardHeight = customCardHeight;
+  } else if (activeFormat === 'large-button') {
     cardWidth = 3.5;
     cardHeight = 3.5;
   } else if (activeFormat === 'pinback-button') {
@@ -563,9 +250,9 @@ export function getLayoutSpecs(
     cardWidth = 2.0;
     cardHeight = 6.0;
   } else {
-    // Standard TCG (2.5 x 3.5)
-    cardWidth = 2.5;
-    cardHeight = 3.5;
+    // Standard TCG (2.8 x 3.8 - Canvas size increased by +0.3")
+    cardWidth = 2.8;
+    cardHeight = 3.8;
   }
 
   // Handle Card Orientation (Portrait vs Landscape swap)
@@ -611,14 +298,40 @@ export function getLayoutSpecs(
   const cardAndGapW = cardPrintWidth + gap;
   const cardAndGapH = cardPrintHeight + gap;
 
-  // Calculate dynamic columns & rows guaranteed to fit inside printable bounds
-  let columns = Math.max(1, Math.floor((maxAvailableW + gap) / cardAndGapW));
-  let rows = Math.max(1, Math.floor((maxAvailableH + gap) / cardAndGapH));
+  // Calculate dynamic max columns & rows guaranteed to fit inside printable bounds
+  let maxCols = Math.max(1, Math.floor((maxAvailableW + gap) / cardAndGapW));
+  let maxRows = Math.max(1, Math.floor((maxAvailableH + gap) / cardAndGapH));
 
-  // If user only wants a singular item instead of a sheet imposition grid
-  if (printLayoutMode === 'single') {
+  if (pageSize === 'Photo4x6' && printLayoutMode !== 'single') {
+    // 4x6 Photo Paper auto layout capacity is 2 cards per sheet
+    if (sheetOrientation === 'landscape') {
+      maxCols = Math.max(2, maxCols);
+      maxRows = Math.max(1, maxRows);
+    } else {
+      maxCols = Math.max(1, maxCols);
+      maxRows = Math.max(2, maxRows);
+    }
+  }
+
+  let columns = maxCols;
+  let rows = maxRows;
+
+  // If user selected a specific N-up card count per page (e.g. 1-up, 2-up, 3-up)
+  if (printLayoutMode === 'single' || cardsPerPage === 1) {
     columns = 1;
     rows = 1;
+  } else if (typeof cardsPerPage === 'number') {
+    if (cardsPerPage === 2) {
+      columns = sheetOrientation === 'landscape' ? 2 : 1;
+      rows = sheetOrientation === 'landscape' ? 1 : 2;
+    } else if (cardsPerPage === 3) {
+      columns = 3;
+      rows = 2;
+    }
+
+    // Safety clamp to physical printable capacity if requested N-up grid exceeds paper dimensions
+    columns = Math.min(columns, maxCols);
+    rows = Math.min(rows, maxRows);
   }
 
   // Compute Grid Outer Bounds
@@ -1746,7 +1459,7 @@ export function processFargoDtc4500Image(
         }
 
         ctx.putImageData(imageData, 0, 0);
-        resolve(canvas.toDataURL('image/jpeg', 0.95));
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
       } catch (err) {
         console.warn('Fargo DTC4500CLR image processing failed, returning original.', err);
         resolve(dataUrl);
@@ -1883,7 +1596,7 @@ export function autoCalibrateImageQuality(dataUrl: string): Promise<string> {
         }
 
         ctx.putImageData(imageData, 0, 0);
-        resolve(canvas.toDataURL('image/jpeg', 0.95));
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
       } catch (err) {
         console.warn('Auto quality calibration failed, returning original.', err);
         resolve(dataUrl);
@@ -1964,7 +1677,7 @@ export function applyVonKriesAutoColorCorrection(dataUrl: string): Promise<strin
         }
 
         ctx.putImageData(imageData, 0, 0);
-        resolve(canvas.toDataURL('image/jpeg', 0.95));
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
       } catch (err) {
         console.warn('Von Kries color correction failed, returning original.', err);
         resolve(dataUrl);
@@ -2056,7 +1769,7 @@ export function apply3DColorLUT(
         }
 
         ctx.putImageData(imageData, 0, 0);
-        resolve(canvas.toDataURL('image/jpeg', 0.95));
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
       } catch (err) {
         console.warn('3D Color LUT processing failed, returning original.', err);
         resolve(dataUrl);
@@ -2124,4 +1837,3 @@ export function restoreStandardOverlays(settings: PrintSettings): PrintSettings 
     showCornerTrackingBadges: true,
   };
 }
-

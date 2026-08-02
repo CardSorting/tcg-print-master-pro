@@ -17,9 +17,14 @@ import {
   exportMultigrafTemplate, 
   exportSpotUvLayer, 
   exportCip4JdfXml, 
-  exportDeckCsv,
-  autoCalculateDuplexCalibration
+  exportDeckCsv
 } from '../utils';
+import {
+  LASERJET_TARGET_RULER_MINOR_STEP_MM,
+  loadLaserJetProfiles,
+  resetLaserJetCalibration,
+  resolveLaserJetCalibrationForContext,
+} from '../duplexCalibration';
 
 interface EnterpriseSidebarProps {
   settings: PrintSettings;
@@ -48,7 +53,7 @@ export const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
 }) => {
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
   const [showCalibrationModal, setShowCalibrationModal] = useState<boolean>(false);
-  const [nudgeStep, setNudgeStep] = useState<number>(0.1);
+  const [nudgeStep, setNudgeStep] = useState<number>(0.05);
   type TabType = 'prepress' | 'calibration' | 'exports';
   const [activeTab, setActiveTab] = useState<TabType>('prepress');
 
@@ -109,7 +114,7 @@ export const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
             <h2 className="text-xs font-bold font-display uppercase tracking-wider text-stone-100">
               Prepress Tools
             </h2>
-            <p className="text-[9px] text-stone-400 font-mono">Industrial Controls</p>
+            <p className="text-[9px] text-stone-400 font-mono">LaserJet &amp; Prepress Tools</p>
           </div>
         </div>
 
@@ -234,7 +239,7 @@ export const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
               <span className="uppercase tracking-wider font-mono">DUPLEX ALIGNMENT SYSTEM</span>
               <button 
                 type="button"
-                onClick={() => setSettings(s => ({ ...s, duplexOffsetX: 0, duplexOffsetY: 0, duplexSkewAngle: 0, duplexScaleX: 100, duplexScaleY: 100 }))}
+                onClick={() => setSettings(current => resetLaserJetCalibration(current))}
                 className="text-[9.5px] text-red-400 hover:underline font-mono"
               >
                 Reset (0,0)
@@ -266,22 +271,12 @@ export const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const res = autoCalculateDuplexCalibration(settings);
-                  setSettings(s => ({
-                    ...s,
-                    duplexOffsetX: res.offsetX,
-                    duplexOffsetY: res.offsetY,
-                    duplexSkewAngle: res.skewAngle,
-                    duplexScaleX: res.scaleX,
-                    duplexScaleY: res.scaleY,
-                    duplexReferenceOrigin: res.referenceOrigin,
-                    duplexSubstrateStock: res.substrateStock,
-                  }));
+                  setSettings(current => resolveLaserJetCalibrationForContext(current, loadLaserJetProfiles()));
                 }}
                 className="py-2 bg-gradient-to-r from-emerald-600/30 to-teal-600/30 hover:from-emerald-600/40 hover:to-teal-600/40 text-emerald-300 border border-emerald-500/50 rounded-lg text-[10.5px] font-bold shadow-xs transition-all flex items-center justify-center gap-1 active:scale-95"
-                title="Auto-calculate thermal shrink and shift based on press model & substrate stock"
+                title="Restore a measured profile for this exact LaserJet, tray, paper, sheet, and flip edge"
               >
-                <Sparkles size={13} className="text-emerald-400" /> 1-Click Auto
+                <Sparkles size={13} className="text-emerald-400" /> Restore Profile
               </button>
 
               <button
@@ -289,7 +284,7 @@ export const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
                 onClick={() => setShowCalibrationModal(true)}
                 className="py-2 bg-gradient-to-r from-amber-500/20 to-amber-600/10 hover:from-amber-500/30 hover:to-amber-600/20 text-amber-300 border border-amber-500/40 rounded-lg text-[10.5px] font-bold shadow-xs transition-all flex items-center justify-center gap-1 active:scale-95"
               >
-                <Sliders size={13} /> Suite Modal
+                <Sliders size={13} /> LaserJet Calibration
               </button>
             </div>
 
@@ -381,17 +376,17 @@ export const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
                 <div className="flex items-center gap-1 bg-stone-900 p-0.5 rounded border border-stone-800 text-[9.5px] font-mono">
                   <button
                     type="button"
-                    onClick={() => setNudgeStep(0.1)}
-                    className={`px-1.5 py-0.5 rounded ${nudgeStep === 0.1 ? 'bg-amber-400 text-stone-950 font-bold' : 'text-stone-400'}`}
+                    onClick={() => setNudgeStep(0.01)}
+                    className={`px-1.5 py-0.5 rounded ${nudgeStep === 0.01 ? 'bg-amber-400 text-stone-950 font-bold' : 'text-stone-400'}`}
                   >
-                    0.1mm
+                    0.01mm
                   </button>
                   <button
                     type="button"
-                    onClick={() => setNudgeStep(0.5)}
-                    className={`px-1.5 py-0.5 rounded ${nudgeStep === 0.5 ? 'bg-amber-400 text-stone-950 font-bold' : 'text-stone-400'}`}
+                    onClick={() => setNudgeStep(0.05)}
+                    className={`px-1.5 py-0.5 rounded ${nudgeStep === 0.05 ? 'bg-amber-400 text-stone-950 font-bold' : 'text-stone-400'}`}
                   >
-                    0.5mm
+                    0.05mm
                   </button>
                 </div>
               </div>
@@ -455,19 +450,37 @@ export const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
                 <div className="flex justify-between items-center">
                   <span className="text-stone-400 font-sans">Shift X (Horizontal):</span>
                   <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexOffsetX: Math.round(((s.duplexOffsetX || 0) - 0.1) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">-</button>
+                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexOffsetX: Math.round(((s.duplexOffsetX || 0) - 0.05) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">-</button>
                     <span className="text-amber-400 font-bold min-w-[50px] text-center">{settings.duplexOffsetX || 0} mm</span>
-                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexOffsetX: Math.round(((s.duplexOffsetX || 0) + 0.1) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">+</button>
+                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexOffsetX: Math.round(((s.duplexOffsetX || 0) + 0.05) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">+</button>
                   </div>
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-stone-400 font-sans">Shift Y (Vertical):</span>
                   <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexOffsetY: Math.round(((s.duplexOffsetY || 0) - 0.1) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">-</button>
+                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexOffsetY: Math.round(((s.duplexOffsetY || 0) - 0.05) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">-</button>
                     <span className="text-amber-400 font-bold min-w-[50px] text-center">{settings.duplexOffsetY || 0} mm</span>
-                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexOffsetY: Math.round(((s.duplexOffsetY || 0) + 0.1) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">+</button>
+                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexOffsetY: Math.round(((s.duplexOffsetY || 0) + 0.05) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">+</button>
                   </div>
                 </div>
+              </div>
+
+              <div className="rounded border border-amber-700/50 bg-amber-950/20 p-2 text-[9.5px] leading-tight text-stone-300">
+                <div className="flex items-center justify-between gap-2 font-mono font-black text-amber-300">
+                  <span>PRINTED 1:1 RULER RULE</span>
+                  <span>{LASERJET_TARGET_RULER_MINOR_STEP_MM} mm/tick</span>
+                </div>
+                <div className="mt-1 rounded bg-stone-950 px-2 py-1 text-center font-mono font-bold text-emerald-300">NEW SHIFT = CURRENT SHIFT − SIGNED READ</div>
+                <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1">
+                  <span>BACK right (+X): <strong>subtract X</strong></span>
+                  <span>BACK left (−X): <strong>add X</strong></span>
+                  <span>BACK down (+Y): <strong>subtract Y</strong></span>
+                  <span>BACK up (−Y): <strong>add Y</strong></span>
+                </div>
+                <div className="mt-1.5 border-t border-amber-900/60 pt-1.5">
+                  Example: X pointer +0.75, Y pointer −0.50 → subtract 0.75 from Shift X; add 0.50 to Shift Y.
+                </div>
+                <button type="button" onClick={() => setShowCalibrationModal(true)} className="mt-2 w-full rounded border border-amber-600/50 bg-amber-500/15 py-1.5 font-mono font-bold text-amber-300 hover:bg-amber-500/25">Enter ruler readings in Fine Tune</button>
               </div>
             </div>
 
@@ -480,18 +493,18 @@ export const EnterpriseSidebar: React.FC<EnterpriseSidebarProps> = ({
                 <div className="flex justify-between items-center">
                   <span className="text-stone-400 font-sans">Rotation Skew:</span>
                   <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexSkewAngle: Math.round(((s.duplexSkewAngle || 0) - 0.1) * 10) / 10 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">-</button>
+                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexSkewAngle: Math.round(((s.duplexSkewAngle || 0) - 0.01) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">-</button>
                     <span className="text-amber-400 font-bold min-w-[50px] text-center">{settings.duplexSkewAngle || 0}°</span>
-                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexSkewAngle: Math.round(((s.duplexSkewAngle || 0) + 0.1) * 10) / 10 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">+</button>
+                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexSkewAngle: Math.round(((s.duplexSkewAngle || 0) + 0.01) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">+</button>
                   </div>
                 </div>
 
                 <div className="flex justify-between items-center pt-1 border-t border-stone-800/80">
                   <span className="text-stone-400 font-sans">Scale Y (Fuser Shrink):</span>
                   <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexScaleY: Math.round(((s.duplexScaleY || 100) - 0.1) * 10) / 10 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">-</button>
+                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexScaleY: Math.round(((s.duplexScaleY || 100) - 0.01) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">-</button>
                     <span className="text-amber-400 font-bold min-w-[50px] text-center">{settings.duplexScaleY || 100}%</span>
-                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexScaleY: Math.round(((s.duplexScaleY || 100) + 0.1) * 10) / 10 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">+</button>
+                    <button type="button" onClick={() => setSettings(s => ({ ...s, duplexScaleY: Math.round(((s.duplexScaleY || 100) + 0.01) * 100) / 100 }))} className="w-5 h-5 bg-stone-800 rounded flex items-center justify-center text-stone-300 font-bold hover:bg-stone-700 text-xs">+</button>
                   </div>
                 </div>
 

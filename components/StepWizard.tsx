@@ -94,14 +94,14 @@ export const StepWizard: React.FC<StepWizardProps> = ({
     {
       id: 'standard',
       name: 'Standard TCG',
-      dims: '2.5" × 3.5"',
-      desc: 'Magic: The Gathering, Pokémon, Lorcana',
+      dims: '2.8" × 3.8"',
+      desc: 'Magic: The Gathering, Pokémon, Lorcana (+0.3" extended canvas)',
       category: 'cards',
       icon: RectangleVertical,
       templateType: 'trading-card',
       badge: 'POPULAR',
       badgeColor: 'bg-red-800 text-stone-100 border border-red-700',
-      aspectRatioRatio: 'aspect-[5/7]',
+      aspectRatioRatio: 'aspect-[2.8/3.8]',
       cornerRadiusRec: '3.5mm Die-Cut'
     },
     {
@@ -496,6 +496,33 @@ export const StepWizard: React.FC<StepWizardProps> = ({
                     </select>
                   </div>
 
+                  {/* Cards Per Page (N-Up Grid) */}
+                  <div className="bg-stone-100 border border-stone-300 rounded p-3.5 space-y-2 font-mono">
+                    <label className="block text-xs font-bold text-stone-900 font-sans flex items-center justify-between">
+                      <span>Cards Per Page (N-Up Imposition)</span>
+                      <span className="text-[10px] font-mono text-stone-500 font-bold">
+                        {settings.cardsPerPage ? (settings.cardsPerPage === 'auto' ? 'MAX FIT' : `${settings.cardsPerPage}-UP`) : 'MAX FIT'}
+                      </span>
+                    </label>
+                    <select
+                      value={settings.cardsPerPage || 'auto'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSettings(s => ({
+                          ...s,
+                          cardsPerPage: val === 'auto' ? 'auto' : (parseInt(val, 10) as any),
+                          printLayoutMode: val === '1' ? 'single' : 'sheet'
+                        }));
+                      }}
+                      className="w-full rounded border-stone-300 focus:border-stone-700 text-xs p-2 border text-stone-900 bg-white font-mono"
+                    >
+                      <option value="auto">⚡ Auto (Max Fit Capacity)</option>
+                      <option value="1">1-Up (1 Card / Page)</option>
+                      <option value="2">2-Up (2 Cards / Page)</option>
+                      <option value="3">3-Up (3 Across x 2 Down - 6 Cards)</option>
+                    </select>
+                  </div>
+
                   {/* Product Orientation */}
                   {templateType === 'trading-card' && (
                     <div className="bg-stone-100 border border-stone-300 rounded p-3.5 space-y-2 font-mono">
@@ -556,18 +583,24 @@ export const StepWizard: React.FC<StepWizardProps> = ({
 
                   {/* Bleed Margin Size */}
                   <div className="bg-stone-100 border border-stone-300 rounded p-3.5 space-y-2 md:col-span-2 font-mono">
-                    <label className="block text-xs font-bold text-stone-900 font-sans">Bleed Cutting Margin</label>
+                    <label className="block text-xs font-bold text-stone-900 font-sans">Bleed Cutting Margin & Padding</label>
                     <select 
-                      value={settings.bleed !== undefined ? settings.bleed : 0.2}
+                      value={settings.bleed !== undefined ? settings.bleed : 0.35}
                       onChange={(e) => setSettings(s => ({ ...s, bleed: parseFloat(e.target.value) }))}
-                      className="w-full rounded border-stone-300 focus:border-red-700 text-xs p-2 border text-stone-900 bg-white font-mono"
+                      className="w-full rounded border-stone-300 focus:border-red-700 text-xs p-2 border text-stone-900 bg-white font-mono font-bold"
                     >
                       <option value={0}>0.0" (No Bleed)</option>
                       <option value={0.0625}>0.0625" Total Bleed (0.03125" / 1/32" edge margin)</option>
                       <option value={0.125}>0.125" Total Bleed (0.0625" / 1/16" edge margin)</option>
-                      <option value={0.2}>0.20" Total Bleed (0.10" edge duplex & alignment allowance - e.g. 2.7" x 3.7")</option>
+                      <option value={0.2}>0.20" Total Bleed (0.10" edge margin)</option>
                       <option value={0.25}>0.25" Total Bleed (0.125" / 1/4" edge margin)</option>
-                      <option value={0.118}>3mm / 0.118" Total Bleed (1.5mm / 0.059" EU edge margin)</option>
+                      <option value={0.3}>0.30" Total Bleed (0.15" edge padding)</option>
+                      <option value={0.35}>0.35" Total Bleed (0.175" edge padding - Recommended)</option>
+                      <option value={0.4}>0.40" Total Bleed (0.20" wide edge padding)</option>
+                      <option value={0.5}>0.50" Total Bleed (0.25" extra wide edge padding)</option>
+                      <option value={0.6}>0.60" Total Bleed (0.30" ultra wide edge padding)</option>
+                      <option value={0.118}>3mm / 0.118" Total Bleed (1.5mm EU edge margin)</option>
+                      <option value={0.236}>6mm / 0.236" Total Bleed (3mm EU edge margin)</option>
                     </select>
 
                     {/* Solid Bleed Color Fill */}
@@ -689,13 +722,27 @@ export const StepWizard: React.FC<StepWizardProps> = ({
                       <label className="text-xs font-bold text-stone-900 font-sans">Workspace On-Screen Rulers</label>
                       <p className="text-[10px] text-stone-500 font-mono">Visual rulers along canvas edges</p>
                     </div>
-                    <button 
-                      type="button"
-                      onClick={() => setSettings(s => ({ ...s, showRulers: !s.showRulers }))}
-                      className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${settings.showRulers ? 'bg-stone-900' : 'bg-stone-300'}`}
-                    >
-                      <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-amber-400 shadow transition duration-200 ease-in-out ${settings.showRulers ? 'translate-x-5' : 'translate-x-0'}`} />
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <div className="flex rounded border border-stone-300 bg-white p-0.5 text-[9px]">
+                        {(['mm', 'in'] as const).map(unit => (
+                          <button
+                            key={unit}
+                            type="button"
+                            onClick={() => setSettings(s => ({ ...s, units: unit }))}
+                            className={`rounded px-1.5 py-0.5 uppercase ${(settings.units || 'in') === unit ? 'bg-stone-900 font-black text-amber-300' : 'text-stone-500'}`}
+                          >
+                            {unit}
+                          </button>
+                        ))}
+                      </div>
+                      <button 
+                        type="button"
+                        onClick={() => setSettings(s => ({ ...s, showRulers: !s.showRulers }))}
+                        className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${settings.showRulers ? 'bg-stone-900' : 'bg-stone-300'}`}
+                      >
+                        <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-amber-400 shadow transition duration-200 ease-in-out ${settings.showRulers ? 'translate-x-5' : 'translate-x-0'}`} />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

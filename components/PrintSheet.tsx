@@ -5,6 +5,13 @@ import jsPDF from 'jspdf';
 import { CardSlot } from './CardSlot';
 import { CardData, PrintSettings, PageSize, TemplateType } from '../types';
 import { getLayoutSpecs, formatDimension, getDuplexMirroredCards, clearAllOverlaysAndGuides, restoreStandardOverlays } from '../utils';
+import {
+  convertRenderedSheetDeltaToMm,
+  getDuplexTransformOrigin,
+  LASERJET_TARGET_INSET_MM,
+  LASERJET_TARGET_RULER_MINOR_STEP_MM,
+  LASERJET_TARGET_RULER_RANGE_MM,
+} from '../duplexCalibration';
 
 interface PrintSheetProps {
   cards: CardData[];
@@ -24,6 +31,87 @@ interface PrintSheetProps {
   onClearPage?: (pageIdx: number) => void;
   onDeletePage?: (pageIdx: number) => void;
 }
+
+const buildPhysicalTicks = (start: number, end: number, step: number): number[] => (
+  Array.from(
+    { length: Math.round((end - start) / step) + 1 },
+    (_, index) => Math.round((start + index * step) * 100) / 100,
+  )
+);
+
+const duplexTargetRulerGridPath = (() => {
+  let path = '';
+  for (let tick = -LASERJET_TARGET_RULER_RANGE_MM; tick <= LASERJET_TARGET_RULER_RANGE_MM; tick++) {
+    if (tick !== 0 && Number.isInteger(tick)) {
+      path += `M ${tick} ${-LASERJET_TARGET_RULER_RANGE_MM} L ${tick} ${LASERJET_TARGET_RULER_RANGE_MM} M ${-LASERJET_TARGET_RULER_RANGE_MM} ${tick} L ${LASERJET_TARGET_RULER_RANGE_MM} ${tick} `;
+    }
+  }
+  return path;
+})();
+
+const duplexTargetRulerTicksPath = (() => {
+  let path = '';
+  for (let tick = -LASERJET_TARGET_RULER_RANGE_MM; tick <= LASERJET_TARGET_RULER_RANGE_MM; tick += 0.25) {
+    const isMajor = Number.isInteger(tick);
+    const isHalf = Number.isInteger(tick * 2);
+    const length = isMajor ? 1.05 : isHalf ? 0.68 : 0.38;
+    const t = Math.round(tick * 100) / 100;
+    path += `M ${t} ${-length} L ${t} ${length} M ${-length} ${t} L ${length} ${t} `;
+  }
+  return path;
+})();
+
+const referenceRulerTicks = buildPhysicalTicks(0, 100, 1);
+
+type WorkspaceRulerRank = 'minor' | 'quarter' | 'half' | 'major' | 'edge';
+
+interface WorkspaceRulerTick {
+  key: string;
+  positionMm: number;
+  label?: string;
+  rank: WorkspaceRulerRank;
+}
+
+const buildWorkspaceRulerTicks = (lengthMm: number, units: 'in' | 'mm'): WorkspaceRulerTick[] => {
+  if (units === 'mm') {
+    const ticks: WorkspaceRulerTick[] = Array.from({ length: Math.floor(lengthMm) + 1 }, (_, value) => ({
+      key: `mm-${value}`,
+      positionMm: value,
+      label: value % 10 === 0 ? String(value) : undefined,
+      rank: value % 10 === 0 ? 'major' : value % 5 === 0 ? 'half' : 'minor',
+    }));
+    if (Math.abs(lengthMm - Math.floor(lengthMm)) > 0.001) {
+      ticks.push({ key: 'mm-edge', positionMm: lengthMm, rank: 'edge' });
+    }
+    return ticks;
+  }
+
+  const lengthIn = lengthMm / 25.4;
+  const stepIn = 1 / 16;
+  const tickCount = Math.floor(lengthIn / stepIn + 1e-7);
+  const ticks: WorkspaceRulerTick[] = Array.from({ length: tickCount + 1 }, (_, index) => {
+    const valueIn = index * stepIn;
+    const sixteenths = index % 16;
+    const rank: WorkspaceRulerRank = sixteenths === 0
+      ? 'major'
+      : sixteenths === 8
+        ? 'half'
+        : sixteenths % 4 === 0
+          ? 'quarter'
+          : 'minor';
+    return {
+      key: `in-${index}`,
+      positionMm: valueIn * 25.4,
+      label: rank === 'major' ? String(Math.round(valueIn)) : undefined,
+      rank,
+    };
+  });
+  const lastPosition = ticks[ticks.length - 1]?.positionMm ?? 0;
+  if (Math.abs(lengthMm - lastPosition) > 0.001) {
+    ticks.push({ key: 'in-edge', positionMm: lengthMm, rank: 'edge' });
+  }
+  return ticks;
+};
 
 export const PrintSheet: React.FC<PrintSheetProps> = ({ 
   cards, 
@@ -47,33 +135,49 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
   const [viewMode, setViewMode] = useState<'single' | 'all'>('single');
   const [exportStates, setExportStates] = useState<Record<number, 'idle' | 'loading' | 'success' | 'error'>>({});
   const [batchExportProgress, setBatchExportProgress] = useState<{ active: boolean; current: number; total: number }>({ active: false, current: 0, total: 0 });
+  const [rulerCursor, setRulerCursor] = useState<{ pageIndex: number; xMm: number; yMm: number } | null>(null);
 
   // Direct Mouse Drag-to-Align State for Light Table
   const [isDraggingLt, setIsDraggingLt] = useState(false);
-  const ltDragRef = React.useRef<{ startX: number; startY: number; initX: number; initY: number } | null>(null);
+  const ltDragRef = React.useRef<{
+    startX: number;
+    startY: number;
+    initX: number;
+    initY: number;
+    renderedSheetWidthPx: number;
+    renderedSheetHeightPx: number;
+  } | null>(null);
 
   const handleLtMouseDown = (e: React.MouseEvent) => {
     if (!setSettings) return;
     e.stopPropagation();
+    const sheet = e.currentTarget.closest('.physical-page') as HTMLElement | null;
+    const sheetRect = sheet?.getBoundingClientRect();
+    if (!sheetRect || sheetRect.width <= 0 || sheetRect.height <= 0) return;
     setIsDraggingLt(true);
     ltDragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
       initX: settings.duplexOffsetX || 0,
       initY: settings.duplexOffsetY || 0,
+      renderedSheetWidthPx: sheetRect.width,
+      renderedSheetHeightPx: sheetRect.height,
     };
   };
 
   const handleLtMouseMove = (e: React.MouseEvent) => {
     if (!isDraggingLt || !ltDragRef.current || !setSettings) return;
-    const dxPx = e.clientX - ltDragRef.current.startX;
-    const dyPx = e.clientY - ltDragRef.current.startY;
+    const delta = convertRenderedSheetDeltaToMm(
+      e.clientX - ltDragRef.current.startX,
+      e.clientY - ltDragRef.current.startY,
+      ltDragRef.current.renderedSheetWidthPx,
+      ltDragRef.current.renderedSheetHeightPx,
+      pageWidthMm,
+      pageHeightMm,
+    );
 
-    const dxMm = dxPx * 0.25;
-    const dyMm = dyPx * 0.25;
-
-    const newX = Math.round((ltDragRef.current.initX + dxMm) * 10) / 10;
-    const newY = Math.round((ltDragRef.current.initY + dyMm) * 10) / 10;
+    const newX = Math.round((ltDragRef.current.initX + delta.x) * 100) / 100;
+    const newY = Math.round((ltDragRef.current.initY + delta.y) * 100) / 100;
 
     setSettings(s => ({
       ...s,
@@ -123,9 +227,9 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
       // Brief layout pause for DOM stability
       await new Promise(r => setTimeout(r, 120));
 
-      // 300 DPI target scale normalized for devicePixelRatio (e.g. Retina displays)
+      // 180 DPI target scale normalized for devicePixelRatio
       const deviceRatio = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
-      const targetScale = (300 / 96) / deviceRatio;
+      const targetScale = Math.min(1.8, (180 / 96) / deviceRatio);
 
       const canvas = await html2canvas(el, {
         scale: targetScale,
@@ -151,14 +255,14 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
       });
 
       // Generate Blob link to prevent Base64 URL corruption in V8/Browsers
-      const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/png', 1.0));
+      const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/jpeg', 0.82));
       if (!blob) {
         throw new Error('Failed to generate PNG blob');
       }
 
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.download = `tcg-sheet-page-${pageIdx + 1}.png`;
+      link.download = `tcg-sheet-page-${pageIdx + 1}.jpg`;
       link.href = blobUrl;
       document.body.appendChild(link);
       link.click();
@@ -171,9 +275,9 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
       }, 2500);
 
     } catch (err) {
-      console.error('Failed to export page PNG:', err);
+      console.error('Failed to export page image:', err);
       setExportStates(prev => ({ ...prev, [pageIdx]: 'error' }));
-      alert('Failed to generate PNG image. Ensuring images are loaded correctly and not blocked by cross-origin security.');
+      alert('Failed to generate image. Ensuring images are loaded correctly and not blocked by cross-origin security.');
       setTimeout(() => {
         setExportStates(prev => ({ ...prev, [pageIdx]: 'idle' }));
       }, 4000);
@@ -196,7 +300,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
     }
     try {
       const deviceRatio = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
-      const targetScale = (300 / 96) / deviceRatio;
+      const targetScale = Math.min(2.0, (200 / 96) / deviceRatio);
 
       const canvas = await html2canvas(el, {
         scale: targetScale,
@@ -215,7 +319,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
         }
       });
 
-      const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/png', 1.0));
+      const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/png', 0.9));
       if (!blob) throw new Error('Failed to generate solo card PNG blob');
 
       const blobUrl = URL.createObjectURL(blob);
@@ -239,7 +343,8 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
       const pdf = new jsPDF({
         orientation: isLandscape ? 'landscape' : 'portrait',
         unit: 'in',
-        format: [pageWidth, pageHeight]
+        format: [pageWidth, pageHeight],
+        compress: true,
       });
 
       for (let i = 0; i < numPages; i++) {
@@ -247,7 +352,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
         const el = document.getElementById(`physical-page-${i}`);
         if (el) {
           const deviceRatio = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
-          const targetScale = (300 / 96) / deviceRatio;
+          const targetScale = Math.min(1.0, 1 / deviceRatio);
 
           const canvas = await html2canvas(el, {
             scale: targetScale,
@@ -266,11 +371,11 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
             }
           });
 
-          const imgData = canvas.toDataURL('image/jpeg', 0.95);
+          const imgData = canvas.toDataURL('image/jpeg', 0.55);
           if (i > 0) {
             pdf.addPage([pageWidth, pageHeight], isLandscape ? 'landscape' : 'portrait');
           }
-          pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight);
+          pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
         }
       }
 
@@ -294,7 +399,10 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
       settings.gap,
       settings.bleed ?? 0.2,
       settings.cardFormat,
-      settings.printLayoutMode
+      settings.printLayoutMode,
+      settings.customCardWidth,
+      settings.customCardHeight,
+      settings.cardsPerPage
     );
   }, [
     settings.pageSize,
@@ -305,7 +413,10 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
     settings.gap,
     settings.bleed,
     settings.cardFormat,
-    settings.printLayoutMode
+    settings.printLayoutMode,
+    settings.customCardWidth,
+    settings.customCardHeight,
+    settings.cardsPerPage
   ]);
 
   const { 
@@ -335,6 +446,10 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
   }, [settings.pageSize, settings.sheetOrientation]);
 
   const pageDims = { width: pageWidth, height: pageHeight, label: pageLabel };
+  const pageWidthMm = pageDims.width * 25.4;
+  const pageHeightMm = pageDims.height * 25.4;
+  const supports100MmReferences = pageWidthMm >= 120 && pageHeightMm >= 120;
+  const duplexTransformOrigin = getDuplexTransformOrigin(settings.duplexReferenceOrigin);
   const bleed = settings.bleed !== undefined ? settings.bleed : 0.2;
   const bleedW = bleed;
   const bleedH = cardWidth > 0 ? bleed * (cardHeight / cardWidth) : bleed;
@@ -388,123 +503,106 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
     }
   }, [pages.length, currentPageIndex]);
 
+  const workspaceRulerUnits = settings.units === 'mm' ? 'mm' : 'in';
+  const horizontalRulerTicks = useMemo(
+    () => buildWorkspaceRulerTicks(pageWidthMm, workspaceRulerUnits),
+    [pageWidthMm, workspaceRulerUnits],
+  );
+  const verticalRulerTicks = useMemo(
+    () => buildWorkspaceRulerTicks(pageHeightMm, workspaceRulerUnits),
+    [pageHeightMm, workspaceRulerUnits],
+  );
+
+  const formatRulerCoordinate = (valueMm: number): string => workspaceRulerUnits === 'mm'
+    ? `${valueMm.toFixed(1)} mm`
+    : `${(valueMm / 25.4).toFixed(3)} in`;
+
+  const handleSheetPointerMove = (event: React.PointerEvent<HTMLDivElement>, pageIndex: number) => {
+    if (!settings.showRulers) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    const xMm = Math.min(pageWidthMm, Math.max(0, (event.clientX - bounds.left) * pageWidthMm / bounds.width));
+    const yMm = Math.min(pageHeightMm, Math.max(0, (event.clientY - bounds.top) * pageHeightMm / bounds.height));
+    setRulerCursor({
+      pageIndex,
+      xMm: Math.round(xMm * 10) / 10,
+      yMm: Math.round(yMm * 10) / 10,
+    });
+  };
+
+  const rulerTickLength = (rank: WorkspaceRulerRank): number => {
+    if (rank === 'edge') return 17;
+    if (rank === 'major') return 14;
+    if (rank === 'half') return 10;
+    if (rank === 'quarter') return 7;
+    return 4;
+  };
+
   const renderHorizontalRuler = () => {
     if (!settings.showRulers) return null;
-    const w = pageDims.width;
-    const ticksCount = Math.floor(w * 10);
-    const tickMarks = Array.from({ length: ticksCount + 1 }).map((_, idx) => idx / 10);
 
     return (
       <div 
         data-html2canvas-ignore="true"
-        className="absolute bottom-full left-0 h-8 bg-[#fbfaf6] border border-stone-300 rounded-t no-print select-none z-30"
-        style={{ width: `${w}in` }}
+        className="absolute bottom-full left-0 z-[95] h-9 w-full select-none rounded-t border border-stone-400 bg-[#fbfaf6] no-print font-mono shadow-sm"
       >
-        {/* Subtle helper lines showing physical layout dimensions */}
         <div 
-          className="absolute bottom-0 h-1 bg-amber-500/10 border-x border-amber-600/35"
+          className="absolute bottom-0 h-1 border-x border-amber-700/50 bg-amber-500/15"
           style={{ left: `${paddingX}in`, right: `${paddingX}in` }}
-          title="Active Print Area Grid"
+          title="Exact imposed grid width"
         />
-        <div className="absolute top-1 left-2 text-[8px] font-bold text-stone-700 tracking-wider uppercase font-mono">
-          {pageDims.label} Sheet Width ({w}")
+        <div className="absolute left-1.5 top-0.5 text-[8px] font-bold uppercase tracking-wide text-stone-700">
+          {pageDims.label} · {pageWidthMm.toFixed(2)} mm / {pageDims.width.toFixed(3)} in
         </div>
-        <div className="relative w-full h-[18px] mt-3">
-          {tickMarks.map((t) => {
-            const isMajor = Math.abs(Math.round(t) - t) < 0.01;
-            const isHalf = Math.abs(Math.round(t * 2) - t * 2) < 0.01 && !isMajor;
-            let tickHeight = 'h-1.5';
-            if (isMajor) tickHeight = 'h-3.5';
-            else if (isHalf) tickHeight = 'h-2.5';
-            
-            return (
-              <div 
-                key={t}
-                className="absolute bottom-0"
-                style={{ left: `${t}in` }}
+        <div className="absolute right-1 top-0.5 rounded bg-stone-800 px-1 text-[7px] font-black uppercase text-amber-300">
+          {workspaceRulerUnits} · {workspaceRulerUnits === 'mm' ? '1 mm' : '1/16 in'} divisions
+        </div>
+        {horizontalRulerTicks.map(tick => (
+          <div
+            key={tick.key}
+            className="absolute bottom-0 border-l border-stone-500"
+            style={{ left: `${tick.positionMm}mm`, height: `${rulerTickLength(tick.rank)}px` }}
+          >
+            {tick.label !== undefined && (
+              <span
+                className="absolute bottom-[13px] whitespace-nowrap text-[8px] font-bold text-stone-700"
+                style={{
+                  transform: tick.positionMm < 0.001
+                    ? 'translateX(1px)'
+                    : pageWidthMm - tick.positionMm < 0.001
+                      ? 'translateX(calc(-100% - 1px))'
+                      : 'translateX(-50%)',
+                }}
               >
-                <div className={`border-l border-stone-400 ${tickHeight}`} />
-                {isMajor && (
-                  <span className="absolute bottom-3.5 text-[8.5px] font-bold text-stone-600 font-mono -translate-x-1/2">
-                    {Math.round(t)}"
-                  </span>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                {tick.label}
+              </span>
+            )}
+          </div>
+        ))}
       </div>
     );
   };
 
   const renderVerticalRuler = () => {
-    if (!settings.showRulers) return null;
-    const h = pageDims.height;
-    const ticksCount = Math.floor(h * 10);
-    const tickMarks = Array.from({ length: ticksCount + 1 }).map((_, idx) => idx / 10);
+    return null;
+  };
 
-    return (
-      <div 
-        data-html2canvas-ignore="true"
-        className="absolute right-full top-0 w-8 bg-[#fbfaf6] border border-stone-300 rounded-l no-print select-none z-30 mr-[1px]"
-        style={{ height: `${h}in` }}
-      >
-        {/* Safe print bounds highlighted */}
-        <div 
-          className="absolute right-0 w-1 bg-amber-500/10 border-y border-amber-600/35"
-          style={{ top: `${paddingY}in`, bottom: `${paddingY}in` }}
-          title="Active Print Area Grid"
-        />
-        <div className="relative w-full h-full">
-          {tickMarks.map((t) => {
-            const isMajor = Math.abs(Math.round(t) - t) < 0.01;
-            const isHalf = Math.abs(Math.round(t * 2) - t * 2) < 0.01 && !isMajor;
-            let tickWidth = 'w-1.5';
-            if (isMajor) tickWidth = 'w-3.5';
-            else if (isHalf) tickWidth = 'w-2.5';
-            
-            return (
-              <div 
-                key={t}
-                className="absolute right-0"
-                style={{ top: `${t}in` }}
-              >
-                <div className={`border-t border-stone-400 ${tickWidth}`} />
-                {isMajor && (
-                  <span className="absolute right-4 text-[8.5px] font-bold text-stone-600 font-mono -translate-y-1/2">
-                    {Math.round(t)}"
-                  </span>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
+  const renderWorkspaceMeasurementGuides = () => {
+    return null;
+  };
+
+  const renderRulerCursorGuides = (_pageIndex: number) => {
+    return null;
   };
 
   // Prepress Registration Mark (Crosshair circle)
-  const renderRegistrationMark = (position: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right') => {
-    if (settings.showRegistrationMarks === false) return null;
-    const styles: Record<string, React.CSSProperties> = {
-      'top-left': { top: `max(0.25in, calc(${paddingY}in - 36px))`, left: `max(0.25in, calc(${paddingX}in - 36px))` },
-      'top-right': { top: `max(0.25in, calc(${paddingY}in - 36px))`, left: `calc(100% - max(0.25in, calc(${paddingX}in - 36px)))` },
-      'bottom-left': { top: `calc(100% - max(0.25in, calc(${paddingY}in - 36px)))`, left: `max(0.25in, calc(${paddingX}in - 36px))` },
-      'bottom-right': { top: `calc(100% - max(0.25in, calc(${paddingY}in - 36px)))`, left: `calc(100% - max(0.25in, calc(${paddingX}in - 36px)))` },
-    };
+  const renderRegistrationMark = (_position: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right') => {
+    return null;
+  };
 
-    return (
-      <div 
-        className="absolute pointer-events-none z-40 flex items-center justify-center select-none -translate-x-1/2 -translate-y-1/2"
-        style={{ width: '0.25in', height: '0.25in', ...styles[position] }}
-        title="Prepress Registration Target"
-      >
-        <div className="w-3.5 h-3.5 rounded-full border border-black relative flex items-center justify-center bg-white/40 backdrop-blur-[0.5px]">
-          <div className="absolute w-5 h-[0.75px] bg-black" />
-          <div className="absolute h-5 w-[0.75px] bg-black" />
-        </div>
-      </div>
-    );
+  // Fixed, page-referenced LaserJet targets.
+  const renderLaserJetCalibrationTargets = (_isBack: boolean) => {
+    return null;
   };
 
   // Optical CCD Camera Fiducial Registration Dots (Zünd ZCC, Kongsberg i-cut)
@@ -645,7 +743,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
 
   // Top & Bottom Edge Duplex Orientation Banners (Lead Edge / Top & Trail Edge / Bottom)
   const renderTopBottomIndicators = (pageIndex: number) => {
-    if (settings.showTopBottomIndicators === false) return null;
+    if (!settings.showTopBottomIndicators) return null;
     const isEvenPage = pageIndex % 2 === 1;
     const binding = settings.duplexBinding || 'long-edge';
 
@@ -725,7 +823,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
 
   // Central Duplex Flip Axis Guide Lines & Orientation Marks
   const renderFlipAxisGuides = () => {
-    if (settings.showDuplexFlipGuides === false) return null;
+    if (!settings.showDuplexFlipGuides) return null;
     const binding = settings.duplexBinding || 'long-edge';
 
     if (binding === 'long-edge') {
@@ -771,7 +869,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
 
   // High-Precision Center Target Registration Crosshairs & Side Lay Indicators
   const renderDuplexCenterTargets = () => {
-    if (settings.showDuplexCrosshairs === false) return null;
+    if (!settings.showDuplexCrosshairs) return null;
 
     return (
       <>
@@ -830,7 +928,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
 
   // 4-Corner Physical Paper Location Tracking Badges (C1/C2/C3/C4)
   const renderCornerTrackingBadges = (pageIndex: number) => {
-    if (settings.showCornerTrackingBadges === false) return null;
+    if (!settings.showCornerTrackingBadges) return null;
     const isEvenPage = pageIndex % 2 === 1;
     const binding = settings.duplexBinding || 'long-edge';
 
@@ -1159,10 +1257,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
             max-height: ${pageDims.height}in !important;
             box-sizing: border-box !important;
             margin: 0 auto !important;
-            padding-top: ${paddingY}in !important;
-            padding-bottom: ${paddingY}in !important;
-            padding-left: ${paddingX}in !important;
-            padding-right: ${paddingX}in !important;
+            padding: 0 !important;
             page-break-after: always !important;
             break-after: page !important;
             page-break-inside: avoid !important;
@@ -1170,10 +1265,22 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
             background: #ffffff !important;
             box-shadow: none !important;
             border: none !important;
+            transform: none !important;
           }
 
-          .physical-page-even {
+          .duplex-calibration-layer {
+            width: 100% !important;
+            height: 100% !important;
+            box-sizing: border-box !important;
+            padding-top: ${paddingY}in !important;
+            padding-bottom: ${paddingY}in !important;
+            padding-left: ${paddingX}in !important;
+            padding-right: ${paddingX}in !important;
+          }
+
+          .duplex-calibration-layer-even {
             transform: translate(${settings.duplexOffsetX || 0}mm, ${settings.duplexOffsetY || 0}mm) rotate(${settings.duplexSkewAngle || 0}deg) scale(${(settings.duplexScaleX || 100) / 100}, ${(settings.duplexScaleY || 100) / 100}) !important;
+            transform-origin: ${duplexTransformOrigin} !important;
           }
 
           .physical-page:last-child {
@@ -1181,7 +1288,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
             break-after: auto !important;
           }
 
-          .grid {
+          .print-card-grid {
             grid-template-columns: repeat(${columns}, ${cardDims.width}in) !important;
             grid-auto-rows: ${cardDims.height}in !important;
             gap: ${settings.gap}in !important;
@@ -1534,7 +1641,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
         return (
           <div 
             key={pageIndex} 
-            className={`page-wrapper relative flex flex-col gap-2 ${isHiddenOnScreen ? 'hidden print:flex' : ''} ${settings.showRulers ? 'no-print:pt-10 no-print:pl-10' : ''}`}
+            className={`page-wrapper relative flex flex-col gap-2 ${isHiddenOnScreen ? 'hidden print:flex' : ''} ${settings.showRulers ? 'pt-10' : ''}`}
           >
              {/* Page Label (Screen Only) */}
              <div className="flex justify-between items-center text-xs font-semibold text-gray-400 uppercase tracking-wider px-1 no-print mb-1">
@@ -1686,7 +1793,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={() => setSettings(s => ({ ...s, duplexOffsetX: 0, duplexOffsetY: 0, duplexSkewAngle: 0 }))}
+                        onClick={() => setSettings(s => ({ ...s, duplexOffsetX: 0, duplexOffsetY: 0, duplexSkewAngle: 0, duplexCalibrationLocked: false, duplexCalibrationSource: 'nominal', duplexCalibrationSavedAt: undefined }))}
                         className="px-2 py-1 bg-red-950/40 hover:bg-red-900/60 text-red-300 text-[10.5px] font-mono rounded border border-red-800/60 flex items-center gap-1"
                       >
                         <RotateCcw size={12} /> Reset (0,0)
@@ -1791,6 +1898,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
              {/* The Physical Sheet */}
              {(() => {
                const isEvenPage = pageIndex % 2 === 1;
+               const isCalibrationPage = pageCards.some(card => card.id.startsWith('calib-'));
                const isFlipped = settings.isFlippedPreview && activePageIndex === pageIndex;
                const offsetX = isEvenPage ? (settings.duplexOffsetX || 0) : 0;
                const offsetY = isEvenPage ? (settings.duplexOffsetY || 0) : 0;
@@ -1803,23 +1911,42 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
 
                return (
                  <div 
-                  id={`physical-page-${pageIndex}`}
-                  className={`bg-white shadow-xl print:shadow-none physical-page ${isEvenPage ? 'physical-page-even' : ''} relative mx-auto transition-all duration-500`}
+                 id={`physical-page-${pageIndex}`}
+                  className={`bg-white shadow-xl print:shadow-none physical-page ${isEvenPage ? 'physical-page-even' : ''} ${settings.showRulers ? 'cursor-crosshair' : ''} relative mx-auto transition-all duration-500`}
+                  onPointerMove={event => handleSheetPointerMove(event, pageIndex)}
+                  onPointerLeave={() => setRulerCursor(current => current?.pageIndex === pageIndex ? null : current)}
                   style={{
                     width: `${pageDims.width}in`,
                     height: `${pageDims.height}in`,
-                    paddingTop: `${paddingY}in`,
-                    paddingBottom: `${paddingY}in`,
-                    paddingLeft: `${paddingX}in`,
-                    paddingRight: `${paddingX}in`,
                     boxSizing: 'border-box',
-                    transform: `translate(${offsetX}mm, ${offsetY}mm) rotate(${skew}deg) scale(${scaleX}, ${scaleY}) ${isFlipped ? 'rotateY(180deg)' : ''} ${animFlipTransform}`,
+                    padding: 0,
+                    transform: `${isFlipped ? 'rotateY(180deg)' : ''} ${animFlipTransform}`.trim() || undefined,
+                    transformOrigin: '50% 50%',
                     filter: settings.showCmykProofing ? 'contrast(1.05) saturate(0.92) sepia(0.04)' : undefined
                   }}
                 >
-                  {/* Rulers & Gripper Arrow (Screen Only & Margin) */}
+                  {/* Workspace measurement references stay fixed to the sheet;
+                      backside calibration transforms only the artwork layer. */}
                   {renderHorizontalRuler()}
                   {renderVerticalRuler()}
+                  {renderWorkspaceMeasurementGuides()}
+                  {renderRulerCursorGuides(pageIndex)}
+                  <div
+                    className={`duplex-calibration-layer ${isEvenPage ? 'duplex-calibration-layer-even' : ''} relative transition-transform duration-200`}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      paddingTop: `${paddingY}in`,
+                      paddingBottom: `${paddingY}in`,
+                      paddingLeft: `${paddingX}in`,
+                      paddingRight: `${paddingX}in`,
+                      boxSizing: 'border-box',
+                      transform: `translate(${offsetX}mm, ${offsetY}mm) rotate(${skew}deg) scale(${scaleX}, ${scaleY})`,
+                      transformOrigin: duplexTransformOrigin,
+                    }}
+                  >
+                  {isCalibrationPage && renderLaserJetCalibrationTargets(isEvenPage)}
+                  {/* Gripper and production overlays move with calibrated artwork. */}
                   {renderGripperArrow()}
                   {renderTopBottomIndicators(pageIndex)}
                   {renderFlipAxisGuides()}
@@ -1840,9 +1967,11 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                   {renderDoubleKnifeGutters()}
                   {renderSignatureFoldLines()}
 
-                  {/* The Grid */}
+                  {/* Calibration targets use the same imposed card grid as the
+                      production job, so every physical slot is independently
+                      visible and measurable on both sides. */}
                   <div 
-                    className="grid relative"
+                    className="print-card-grid grid relative"
                     style={{
                       gridTemplateColumns: `repeat(${columns}, ${cardDims.width}in)`,
                       gridAutoRows: `${cardDims.height}in`,
@@ -1855,7 +1984,7 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                       let displayCards = pageCards;
 
                       // 1. Populating Card Back Art for Even Pages (Individual Card Back > Master Card Back > Front Image Fallback > Null)
-                      if (isEvenPage) {
+                      if (isEvenPage && !isCalibrationPage) {
                         displayCards = displayCards.map(c => ({
                           ...c,
                           imageUrl: c.backImageUrl || settings.globalCardBackUrl || c.imageUrl || null
@@ -1944,7 +2073,8 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
                       gridTemplateColumns: `repeat(${columns}, ${cardDims.width}in)`,
                       gridAutoRows: `${cardDims.height}in`,
                       gap: `${settings.gap}in`,
-                      transform: `translate(${settings.duplexOffsetX || 0}mm, ${settings.duplexOffsetY || 0}mm) rotate(${settings.duplexSkewAngle || 0}deg) scale(${(settings.duplexScaleX || 100) / 100}, ${(settings.duplexScaleY || 100) / 100})`
+                      transform: `translate(${settings.duplexOffsetX || 0}mm, ${settings.duplexOffsetY || 0}mm) rotate(${settings.duplexSkewAngle || 0}deg) scale(${(settings.duplexScaleX || 100) / 100}, ${(settings.duplexScaleY || 100) / 100})`,
+                      transformOrigin: duplexTransformOrigin,
                     }}
                     title="Drag with mouse to align backside artwork directly!"
                   >
@@ -2029,10 +2159,11 @@ export const PrintSheet: React.FC<PrintSheetProps> = ({
               {renderPrepressSlug(pageIndex)}
 
               {/* Cut Line Guides (Corner Marks for the whole block) - Optional Visual Aid */}
-              {settings.showCutLines && (
-                 <div className="absolute inset-0 pointer-events-none no-print border-[0.5px] border-gray-100 mix-blend-multiply" />
-              )}
-            </div>
+               {settings.showCutLines && (
+                  <div className="absolute inset-0 pointer-events-none no-print border-[0.5px] border-gray-100 mix-blend-multiply" />
+               )}
+                  </div>
+             </div>
           );
         })()}
       </div>

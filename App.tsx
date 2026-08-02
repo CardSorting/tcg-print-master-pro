@@ -11,9 +11,22 @@ import { ProductCatalog } from './components/ProductCatalog';
 import { DuplexCalibrationModal } from './components/DuplexCalibrationModal';
 import { CardData, PrintSettings, PageSize, TemplateType, CardFormat } from './types';
 import { 
-  compressImage, getLayoutSpecs, formatDimension, generateDuplexCalibrationCards, 
+  compressImage, getLayoutSpecs, formatDimension,
   performPreflightCheck, generate52CardPokerDeck, generateNativeMirroredBleedImage
 } from './utils';
+import {
+  applyLaserJetProfile,
+  calibrationMatchesCurrentContext,
+  findMatchingLaserJetProfile,
+  generateLaserJetCalibrationCards,
+  loadActiveDuplexCalibration,
+  loadLaserJetProfiles,
+  lockLaserJetCalibration,
+  persistActiveDuplexCalibration,
+  preserveActiveDuplexCalibration,
+  resetLaserJetCalibration,
+  resolveLaserJetCalibrationForContext,
+} from './duplexCalibration';
 
 const INITIAL_SETTINGS: PrintSettings = {
   pageSize: PageSize.Letter,
@@ -33,10 +46,17 @@ const INITIAL_SETTINGS: PrintSettings = {
   duplexSkewAngle: 0,
   duplexScaleX: 100,
   duplexScaleY: 100,
+  duplexPressModel: 'laserjet-neutral',
+  duplexReferenceOrigin: 'center',
+  duplexSubstrateStock: 'plain-20lb',
+  duplexPrinterName: 'Standard LaserJet',
+  duplexPaperTray: 'auto',
+  duplexCalibrationLocked: false,
+  duplexCalibrationSource: 'nominal',
   showWipeInspector: false,
   wipePosition: 50,
   units: 'in',
-  bleed: 0.2,
+  bleed: 0.35,
   bleedColor: '#000000',
   bleedStyle: 'solid',
   gap: 0,
@@ -46,27 +66,183 @@ const INITIAL_SETTINGS: PrintSettings = {
   imageFit: 'cover'
 };
 
+const SAVED_WORKSPACE_STORAGE_KEY = 'printmaster_saved_deck';
+
+interface InitialWorkspace {
+  templateType: TemplateType;
+  numPages: number;
+  cards: CardData[];
+  settings: PrintSettings;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => (
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+);
+
+const isTemplateType = (value: unknown): value is TemplateType => (
+  value === 'trading-card' || value === 'pinback-button' || value === 'large-button'
+);
+
+const createEmptyCards = (settings: PrintSettings, templateType: TemplateType): CardData[] => {
+  const specs = getLayoutSpecs(
+    settings.pageSize,
+    settings.sheetOrientation,
+    settings.marginProfile,
+    templateType,
+    settings.orientation,
+    settings.gap,
+    settings.bleed ?? 0.2,
+    settings.cardFormat,
+    settings.printLayoutMode,
+    settings.customCardWidth,
+    settings.customCardHeight,
+    settings.cardsPerPage
+  );
+  return Array.from({ length: specs.slotsPerPage }).map(() => ({ id: uuidv4(), imageUrl: null }));
+};
+
+/** Hydrates before the first render so the auto-save effect cannot overwrite a working calibration. */
+const loadInitialWorkspace = (): InitialWorkspace => {
+  let saved: Record<string, unknown> | null = null;
+  try {
+    const raw = typeof window !== 'undefined'
+      ? window.localStorage.getItem(SAVED_WORKSPACE_STORAGE_KEY)
+      : null;
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (isRecord(parsed)) saved = parsed;
+  } catch {
+    saved = null;
+  }
+
+  const savedSettings = isRecord(saved?.settings)
+    ? saved.settings as Partial<PrintSettings>
+    : null;
+  const activeCalibration = loadActiveDuplexCalibration();
+  let settings = {
+    ...INITIAL_SETTINGS,
+    ...(savedSettings || {}),
+  } as PrintSettings;
+
+  if (!savedSettings && activeCalibration?.context) {
+    settings = {
+      ...settings,
+      pageSize: activeCalibration.context.pageSize as PageSize,
+      sheetOrientation: activeCalibration.context.sheetOrientation,
+      duplexBinding: activeCalibration.context.duplexBinding,
+      duplexPrinterName: activeCalibration.context.printerName,
+      duplexPaperTray: activeCalibration.context.paperTray,
+      duplexSubstrateStock: activeCalibration.context.substrate,
+    };
+  }
+
+  const activeCalibrationIsLockedMatch = activeCalibration?.settings.duplexCalibrationLocked === true
+    && calibrationMatchesCurrentContext(activeCalibration.settings, settings);
+  if (activeCalibrationIsLockedMatch && activeCalibration) {
+    settings = { ...settings, ...activeCalibration.settings };
+  } else if (!(settings.duplexCalibrationLocked && calibrationMatchesCurrentContext(settings, settings))) {
+    const matchingProfile = findMatchingLaserJetProfile(settings, loadLaserJetProfiles());
+    if (matchingProfile) {
+      settings = applyLaserJetProfile(settings, matchingProfile);
+    } else if (activeCalibration || settings.duplexCalibrationLocked) {
+      settings = resetLaserJetCalibration(settings);
+    }
+  }
+
+  // Migrate a manually adjusted pre-v1 calibration into the protected device profile.
+  const hasLegacyManualCalibration = !activeCalibration && !!savedSettings
+    && !savedSettings.duplexCalibrationContextKey && (
+    (typeof savedSettings.duplexOffsetX === 'number' && savedSettings.duplexOffsetX !== 0)
+    || (typeof savedSettings.duplexOffsetY === 'number' && savedSettings.duplexOffsetY !== 0)
+    || (typeof savedSettings.duplexSkewAngle === 'number' && savedSettings.duplexSkewAngle !== 0)
+    || (typeof savedSettings.duplexScaleX === 'number' && savedSettings.duplexScaleX !== 100)
+    || (typeof savedSettings.duplexScaleY === 'number' && savedSettings.duplexScaleY !== 100)
+  );
+
+  if (!activeCalibration && !savedSettings?.duplexPressModel && !hasLegacyManualCalibration) {
+    settings = preserveActiveDuplexCalibration(settings, INITIAL_SETTINGS);
+  } else if (!settings.duplexPressModel) {
+    settings.duplexPressModel = 'laserjet-neutral';
+  }
+
+  if (hasLegacyManualCalibration) {
+    settings = lockLaserJetCalibration(settings);
+  }
+
+  const legacyLaserMedia: Partial<Record<string, NonNullable<PrintSettings['duplexSubstrateStock']>>> = {
+    'paper-80lb': 'plain-20lb',
+    'cover-100lb': 'laser-cover-80lb',
+    'c2s-12pt': 'laser-cover-80lb',
+    'linen-300gsm': 'laser-cover-80lb',
+    'artboard-350gsm': 'laser-cover-80lb',
+    'pvc-12pt': 'laser-cover-80lb',
+  };
+  const migratedMedia = settings.duplexSubstrateStock
+    ? legacyLaserMedia[settings.duplexSubstrateStock]
+    : undefined;
+  if (migratedMedia) {
+    settings.duplexSubstrateStock = migratedMedia;
+    settings.duplexPressModel = settings.duplexCalibrationLocked ? 'laserjet-measured' : 'laserjet-neutral';
+  }
+  if (settings.duplexCalibrationLocked && (!settings.duplexCalibrationContextKey || migratedMedia)) {
+    settings = lockLaserJetCalibration(settings);
+  }
+
+  // Retire old manufacturer preset IDs. Preserve only corrections that were
+  // explicitly measured and locked; nominal industrial presets return to neutral.
+  if (!settings.duplexPressModel?.startsWith('laserjet-')) {
+    settings = settings.duplexCalibrationLocked && settings.duplexCalibrationSource === 'measured'
+      ? lockLaserJetCalibration({ ...settings, duplexPressModel: 'laserjet-measured' })
+      : resetLaserJetCalibration(settings);
+  }
+
+  if (!Object.values(PageSize).includes(settings.pageSize)) settings.pageSize = INITIAL_SETTINGS.pageSize;
+  if (settings.orientation !== 'portrait' && settings.orientation !== 'landscape') {
+    settings.orientation = INITIAL_SETTINGS.orientation;
+  }
+  if (settings.sheetOrientation !== 'portrait' && settings.sheetOrientation !== 'landscape') {
+    settings.sheetOrientation = INITIAL_SETTINGS.sheetOrientation;
+  }
+  if (!['none', 'standard', 'wide'].includes(settings.marginProfile)) {
+    settings.marginProfile = INITIAL_SETTINGS.marginProfile;
+  }
+  if (!Number.isFinite(settings.gap)) settings.gap = INITIAL_SETTINGS.gap;
+
+  const templateType = isTemplateType(saved?.templateType) ? saved.templateType : 'trading-card';
+  let cards = Array.isArray(saved?.cards)
+    ? saved.cards.filter((card): card is CardData => (
+        isRecord(card)
+        && typeof card.id === 'string'
+        && (card.imageUrl === null || typeof card.imageUrl === 'string')
+      ))
+    : [];
+
+  if (cards.length === 0) {
+    try {
+      cards = createEmptyCards(settings, templateType);
+    } catch {
+      settings = activeCalibration && calibrationMatchesCurrentContext(activeCalibration.settings, INITIAL_SETTINGS)
+        ? { ...INITIAL_SETTINGS, ...activeCalibration.settings }
+        : { ...INITIAL_SETTINGS };
+      cards = createEmptyCards(settings, 'trading-card');
+    }
+  }
+
+  const savedPageCount = typeof saved?.numPages === 'number' && Number.isFinite(saved.numPages)
+    ? Math.max(1, Math.floor(saved.numPages))
+    : 1;
+
+  return { templateType, numPages: savedPageCount, cards, settings };
+};
+
 export const App: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const [templateType, setTemplateType] = useState<TemplateType>('trading-card');
-  const [numPages, setNumPages] = useState<number>(1);
-  const [cards, setCards] = useState<CardData[]>(() => {
-    const specs = getLayoutSpecs(
-      INITIAL_SETTINGS.pageSize,
-      INITIAL_SETTINGS.sheetOrientation,
-      INITIAL_SETTINGS.marginProfile,
-      'trading-card',
-      INITIAL_SETTINGS.orientation,
-      INITIAL_SETTINGS.gap,
-      INITIAL_SETTINGS.bleed ?? 0.2,
-      undefined,
-      INITIAL_SETTINGS.printLayoutMode
-    );
-    return Array.from({ length: specs.slotsPerPage }).map(() => ({ id: uuidv4(), imageUrl: null }));
-  });
-  const [settings, setSettings] = useState<PrintSettings>(INITIAL_SETTINGS);
+  const [initialWorkspace] = useState<InitialWorkspace>(() => loadInitialWorkspace());
+  const [templateType, setTemplateType] = useState<TemplateType>(initialWorkspace.templateType);
+  const [numPages, setNumPages] = useState<number>(initialWorkspace.numPages);
+  const [cards, setCards] = useState<CardData[]>(initialWorkspace.cards);
+  const [settings, setSettings] = useState<PrintSettings>(initialWorkspace.settings);
   const [showCalibrationModal, setShowCalibrationModal] = useState<boolean>(false);
 
   const layoutSpecs = useMemo(() => getLayoutSpecs(
@@ -78,7 +254,10 @@ export const App: React.FC = () => {
     settings.gap,
     settings.bleed ?? 0.2,
     settings.cardFormat,
-    settings.printLayoutMode
+    settings.printLayoutMode,
+    settings.customCardWidth,
+    settings.customCardHeight,
+    settings.cardsPerPage
   ), [
     settings.pageSize,
     settings.sheetOrientation,
@@ -88,7 +267,10 @@ export const App: React.FC = () => {
     settings.gap,
     settings.bleed,
     settings.cardFormat,
-    settings.printLayoutMode
+    settings.printLayoutMode,
+    settings.customCardWidth,
+    settings.customCardHeight,
+    settings.cardsPerPage
   ]);
   
   // Preflight Inspection Modal State
@@ -97,17 +279,37 @@ export const App: React.FC = () => {
   const cardBackUploadRef = React.useRef<HTMLInputElement>(null);
   const projectInputRef = React.useRef<HTMLInputElement>(null);
 
+  // A measured correction is valid only for the same printer, tray, stock, sheet,
+  // orientation, and flip edge. Swap in an exact matching LaserJet profile or return
+  // to neutral whenever that physical feed context changes.
+  React.useEffect(() => {
+    setSettings(current => resolveLaserJetCalibrationForContext(current, loadLaserJetProfiles()));
+  }, [
+    settings.pageSize,
+    settings.sheetOrientation,
+    settings.duplexBinding,
+    settings.duplexPrinterName,
+    settings.duplexPaperTray,
+    settings.duplexSubstrateStock,
+  ]);
+
+  // Reserve the small device profile before attempting the much larger deck write.
+  // This keeps calibration durable when image-heavy session storage reaches quota.
+  React.useEffect(() => {
+    persistActiveDuplexCalibration(settings);
+  }, [settings]);
+
   // Auto-save session state to LocalStorage
   React.useEffect(() => {
     try {
       const sessionData = JSON.stringify({
-        version: 1,
+        version: 2,
         templateType,
         numPages,
         cards,
         settings
       });
-      localStorage.setItem('printmaster_saved_deck', sessionData);
+      localStorage.setItem(SAVED_WORKSPACE_STORAGE_KEY, sessionData);
     } catch (e) {
       console.warn('LocalStorage save failed:', e);
     }
@@ -303,6 +505,9 @@ export const App: React.FC = () => {
   };
 
   const handleGenerateCalibrationSheet = () => {
+    // A calibration run must always exercise every physical production slot.
+    // Do not inherit the 1-up preview mode, which previously generated a single
+    // center target even when the selected card format supports a full sheet.
     const specs = getLayoutSpecs(
       settings.pageSize,
       settings.sheetOrientation,
@@ -310,19 +515,63 @@ export const App: React.FC = () => {
       templateType,
       settings.orientation,
       settings.gap,
-      settings.bleed || 0,
-      settings.cardFormat
+      settings.bleed ?? 0.2,
+      settings.cardFormat,
+      'sheet',
+      settings.customCardWidth,
+      settings.customCardHeight,
     );
-    const testCards = generateDuplexCalibrationCards(specs.slotsPerPage);
+    const testCards = generateLaserJetCalibrationCards(specs.slotsPerPage, {
+      widthMm: specs.cardWidth * 25.4,
+      heightMm: specs.cardHeight * 25.4,
+      columns: specs.columns,
+    });
     setCards(testCards);
     setNumPages(2);
     setSettings(s => ({
       ...s,
+      printLayoutMode: 'sheet',
       duplexMirror: true,
-      showCutLines: true,
-      showRegistrationMarks: true,
-      showPrepressSlug: true,
-      showColorBar: true
+      showCutLines: false,
+      showCropMarks: false,
+      showSafeZone: false,
+      showCornerRadius: false,
+      showGutterMarks: false,
+      showRegistrationMarks: false,
+      showPrepressSlug: false,
+      showColorBar: false,
+      showPlateBarcode: false,
+      showOpticalFiducials: false,
+      showGraphtecArms: false,
+      showOposBarcode: false,
+      showDuploChannels: false,
+      showDoubleKnifeGutter: false,
+      showWasteStrippers: false,
+      showFoilMaskLayer: false,
+      showSpotUvMask: false,
+      showGripperArrow: false,
+      showTopBottomIndicators: false,
+      showDuplexFlipGuides: false,
+      showDuplexCrosshairs: false,
+      showCornerTrackingBadges: false,
+      showSlotSequenceOverlay: false,
+      showLightTable: false,
+      showWipeInspector: false,
+      showCmykProofing: false,
+      showCardTitles: false,
+      showMagstripeZone: false,
+      showSmartChipZone: false,
+      showResinKPanelMask: false,
+      showFargoUvInspector: false,
+      fargoColorProfile: 'none',
+      autoQualityCalibration: false,
+      colorCorrectionMode: 'none',
+      foilEffect: 'none',
+      autoBleedMirror: false,
+      imageFit: 'contain',
+      showRulers: true,
+      units: 'mm',
+      duplexReferenceOrigin: 'center'
     }));
   };
 
@@ -376,7 +625,12 @@ export const App: React.FC = () => {
           setCards(parsed.cards);
           if (parsed.templateType) setTemplateType(parsed.templateType);
           if (parsed.numPages) setNumPages(parsed.numPages);
-          if (parsed.settings) setSettings(parsed.settings);
+          if (parsed.settings) {
+            setSettings(current => preserveActiveDuplexCalibration(
+              { ...INITIAL_SETTINGS, ...parsed.settings },
+              current,
+            ));
+          }
           alert('Successfully loaded project deck and layout settings!');
           navigate('/studio');
         } else {
@@ -392,7 +646,7 @@ export const App: React.FC = () => {
 
   const handleResetProject = () => {
     if (window.confirm('Reset entire workspace to default template and clear all cards?')) {
-      setSettings(INITIAL_SETTINGS);
+      setSettings(current => preserveActiveDuplexCalibration({ ...INITIAL_SETTINGS }, current));
       setTemplateType('trading-card');
       setNumPages(1);
       const specs = getLayoutSpecs(
@@ -675,7 +929,7 @@ export const App: React.FC = () => {
               <div className="flex items-center justify-between p-4 bg-stone-900 text-white rounded border border-stone-800">
                 <div>
                   <h4 className="text-xs font-mono font-bold uppercase text-amber-400 tracking-wider">Overall Print Readiness</h4>
-                  <p className="text-[11px] text-stone-400 mt-0.5">Calibrated against 300 DPI commercial press specs</p>
+                  <p className="text-[11px] text-stone-400 mt-0.5">LaserJet-safe 300 DPI output checks</p>
                 </div>
                 <div className={`text-2xl font-bold font-mono px-3.5 py-1 rounded border ${preflightReport.passed ? 'bg-emerald-950 text-emerald-400 border-emerald-800' : 'bg-amber-950 text-amber-400 border-amber-800'}`}>
                   {preflightReport.score}%

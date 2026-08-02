@@ -195,6 +195,61 @@ export const DeckControlPanel: React.FC<DeckControlPanelProps> = ({
                 )}
               </div>
 
+              {/* N-Up Cards Per Page Customizer */}
+              <div>
+                <label className="block text-xs font-bold text-stone-800 mb-1 font-sans flex items-center justify-between">
+                  <span>Cards Per Page (N-Up)</span>
+                  <span className="text-[10px] font-mono text-stone-500 font-bold">
+                    {settings.cardsPerPage ? (settings.cardsPerPage === 'auto' ? 'MAX FIT' : `${settings.cardsPerPage}-UP`) : 'MAX FIT'}
+                  </span>
+                </label>
+                <select
+                  value={settings.cardsPerPage || 'auto'}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSettings(s => ({
+                      ...s,
+                      cardsPerPage: val === 'auto' ? 'auto' : (parseInt(val, 10) as any),
+                      printLayoutMode: val === '1' ? 'single' : 'sheet'
+                    }));
+                  }}
+                  className="w-full rounded border-stone-300 focus:border-stone-700 text-xs p-2 border text-stone-900 bg-white font-mono"
+                >
+                  <option value="auto">⚡ Auto (Max Fit Capacity)</option>
+                  <option value="1">1-Up (1 Card / Page - Solo)</option>
+                  <option value="2">2-Up (2 Cards / Page)</option>
+                  <option value="3">3-Up (3 Across x 2 Down - 6 Cards)</option>
+                </select>
+                <div className="grid grid-cols-4 gap-1 mt-1.5 font-mono text-[10px]">
+                  {[
+                    { label: 'Auto', val: 'auto' },
+                    { label: '1-Up', val: 1 },
+                    { label: '2-Up', val: 2 },
+                    { label: '3-Up', val: 3 },
+                  ].map((item) => {
+                    const isActive = (settings.cardsPerPage || 'auto') === item.val;
+                    return (
+                      <button
+                        key={`nup-${item.label}`}
+                        type="button"
+                        onClick={() => setSettings(s => ({
+                          ...s,
+                          cardsPerPage: item.val as any,
+                          printLayoutMode: item.val === 1 ? 'single' : 'sheet'
+                        }))}
+                        className={`py-1 text-center rounded transition-all border ${
+                          isActive 
+                            ? 'bg-stone-900 text-amber-400 font-bold border-stone-900 shadow-xs' 
+                            : 'bg-stone-100 text-stone-700 hover:bg-stone-200 border-stone-300'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Paper Size */}
               <div>
                 <label className="block text-xs font-bold text-stone-800 mb-1 font-sans">Sheet Paper Size</label>
@@ -211,6 +266,66 @@ export const DeckControlPanel: React.FC<DeckControlPanelProps> = ({
                   <option value={PageSize.Tabloid}>Tabloid / Ledger (11" x 17")</option>
                   <option value={PageSize.SuperB}>Super B / A3+ (13" x 19")</option>
                 </select>
+              </div>
+
+              {/* Card Canvas Sizing Customizer */}
+              <div className="bg-stone-100 p-2.5 rounded border border-stone-300 space-y-2">
+                <label className="block text-xs font-bold text-stone-900 font-sans flex items-center justify-between">
+                  <span>Card Canvas Dimensions</span>
+                  <span className="text-[10px] font-mono text-amber-800 font-bold bg-amber-100 px-1.5 py-0.5 rounded border border-amber-300">+0.3" EXTENDED</span>
+                </label>
+                <div className="grid grid-cols-2 gap-2 font-mono text-xs">
+                  <div>
+                    <label className="block text-[10px] text-stone-600 mb-0.5 font-sans">Width (in):</label>
+                    <input 
+                      type="number"
+                      step="0.05"
+                      min="1.0"
+                      max="10.0"
+                      value={settings.customCardWidth !== undefined ? settings.customCardWidth : 2.8}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (!isNaN(val)) {
+                          setSettings(s => ({ ...s, customCardWidth: Math.max(0.5, val) }));
+                        }
+                      }}
+                      className="w-full px-2 py-1 border border-stone-300 rounded font-bold text-stone-900 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-stone-600 mb-0.5 font-sans">Height (in):</label>
+                    <input 
+                      type="number"
+                      step="0.05"
+                      min="1.0"
+                      max="10.0"
+                      value={settings.customCardHeight !== undefined ? settings.customCardHeight : 3.8}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (!isNaN(val)) {
+                          setSettings(s => ({ ...s, customCardHeight: Math.max(0.5, val) }));
+                        }
+                      }}
+                      className="w-full px-2 py-1 border border-stone-300 rounded font-bold text-stone-900 bg-white"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 pt-1">
+                  <button 
+                    type="button"
+                    onClick={() => setSettings(s => ({ ...s, customCardWidth: 2.8, customCardHeight: 3.8 }))}
+                    className="flex-1 py-1 text-[10px] font-mono font-bold bg-stone-900 text-amber-300 rounded border border-amber-600/40 hover:bg-stone-800 transition-all text-center"
+                  >
+                    2.8" × 3.8" (+0.3")
+                  </button>
+                  <button 
+                    type="button"
+                    onClick={() => setSettings(s => ({ ...s, customCardWidth: 2.5, customCardHeight: 3.5 }))}
+                    className="py-1 px-2 text-[10px] font-mono font-bold bg-white text-stone-700 rounded border border-stone-300 hover:bg-stone-50 transition-all text-center"
+                  >
+                    2.5" × 3.5" (Classic)
+                  </button>
+                </div>
               </div>
 
               {/* Product Orientation */}
@@ -352,19 +467,47 @@ export const DeckControlPanel: React.FC<DeckControlPanelProps> = ({
 
               {/* Bleed Margin */}
               <div>
-                <label className="block text-xs font-bold text-stone-800 mb-1 font-sans">Bleed Cutting Margin</label>
+                <label className="block text-xs font-bold text-stone-800 mb-1 font-sans">Bleed Cutting Margin & Padding</label>
                 <select 
-                  value={settings.bleed !== undefined ? settings.bleed : 0.2}
+                  value={settings.bleed !== undefined ? settings.bleed : 0.35}
                   onChange={(e) => setSettings(s => ({ ...s, bleed: parseFloat(e.target.value) }))}
-                  className="w-full rounded border-stone-300 focus:border-red-700 text-xs p-2 border text-stone-900 bg-white font-mono"
+                  className="w-full rounded border-stone-300 focus:border-red-700 text-xs p-2 border text-stone-900 bg-white font-mono font-bold"
                 >
                   <option value={0}>0.0" (No Bleed)</option>
                   <option value={0.0625}>0.0625" Total Bleed (0.03125" / 1/32" edge margin)</option>
                   <option value={0.125}>0.125" Total Bleed (0.0625" / 1/16" edge margin)</option>
-                  <option value={0.2}>0.20" Total Bleed (0.10" edge duplex & alignment allowance - e.g. 2.7" x 3.7")</option>
+                  <option value={0.2}>0.20" Total Bleed (0.10" edge duplex & alignment allowance)</option>
                   <option value={0.25}>0.25" Total Bleed (0.125" / 1/4" edge margin)</option>
-                  <option value={0.118}>3mm / 0.118" Total Bleed (1.5mm / 0.059" EU edge margin)</option>
+                  <option value={0.3}>0.30" Total Bleed (0.15" edge padding)</option>
+                  <option value={0.35}>0.35" Total Bleed (0.175" edge padding - Recommended)</option>
+                  <option value={0.4}>0.40" Total Bleed (0.20" wide edge padding)</option>
+                  <option value={0.5}>0.50" Total Bleed (0.25" extra wide edge padding)</option>
+                  <option value={0.6}>0.60" Total Bleed (0.30" ultra wide edge padding)</option>
+                  <option value={0.118}>3mm / 0.118" Total Bleed (1.5mm EU edge margin)</option>
+                  <option value={0.236}>6mm / 0.236" Total Bleed (3mm EU edge margin)</option>
                 </select>
+
+                {/* Custom Bleed Padding Numeric Input */}
+                <div className="mt-2 flex items-center justify-between bg-stone-50 p-2 rounded border border-stone-200">
+                  <span className="text-[11px] font-bold text-stone-700 font-mono">Custom Bleed Padding:</span>
+                  <div className="flex items-center gap-1.5">
+                    <input 
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="1.5"
+                      value={settings.bleed !== undefined ? settings.bleed : 0.35}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (!isNaN(val)) {
+                          setSettings(s => ({ ...s, bleed: Math.max(0, val) }));
+                        }
+                      }}
+                      className="w-18 px-2 py-1 border border-stone-300 rounded text-xs font-mono font-bold text-stone-900 bg-white shadow-2xs"
+                    />
+                    <span className="text-[10px] font-mono font-semibold text-stone-600">in ({( (settings.bleed ?? 0.35) / 2 ).toFixed(3)}" / edge)</span>
+                  </div>
+                </div>
 
                 {/* Solid Bleed Background Color */}
                 <div className="mt-2">
@@ -395,7 +538,7 @@ export const DeckControlPanel: React.FC<DeckControlPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const bleedAmt = settings.bleed !== undefined ? settings.bleed : 0.2;
+                    const bleedAmt = settings.bleed !== undefined ? settings.bleed : 0.35;
                     setSettings(s => ({ ...s, bleed: bleedAmt, bleedStyle: 'solid' }));
                   }}
                   className="w-full mt-2 py-1.5 px-2 bg-stone-900 hover:bg-stone-800 text-amber-300 font-mono font-bold text-[10.5px] border border-amber-600/50 rounded transition-all flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer active:scale-95"
@@ -573,13 +716,28 @@ export const DeckControlPanel: React.FC<DeckControlPanelProps> = ({
                   <label className="text-xs font-bold text-stone-800">On-Screen Canvas Rulers</label>
                   <p className="text-[10px] text-stone-500 font-mono">Rulers along canvas edges</p>
                 </div>
-                <button 
-                  type="button"
-                  onClick={() => setSettings(s => ({ ...s, showRulers: !s.showRulers }))}
-                  className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${settings.showRulers ? 'bg-stone-900' : 'bg-stone-300'}`}
-                >
-                  <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-amber-400 shadow transition duration-200 ease-in-out ${settings.showRulers ? 'translate-x-5' : 'translate-x-0'}`} />
-                </button>
+                <div className="flex items-center gap-2">
+                  <div className="flex rounded border border-stone-300 bg-stone-200 p-0.5 font-mono text-[9px]">
+                    {(['mm', 'in'] as const).map(unit => (
+                      <button
+                        key={unit}
+                        type="button"
+                        onClick={() => setSettings(s => ({ ...s, units: unit }))}
+                        className={`rounded px-1.5 py-0.5 uppercase ${(settings.units || 'in') === unit ? 'bg-white font-black text-stone-900 shadow-sm' : 'text-stone-500 hover:text-stone-800'}`}
+                        title={`Measure the workspace ruler in ${unit === 'mm' ? 'millimeters' : 'inches'}`}
+                      >
+                        {unit}
+                      </button>
+                    ))}
+                  </div>
+                  <button 
+                    type="button"
+                    onClick={() => setSettings(s => ({ ...s, showRulers: !s.showRulers }))}
+                    className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${settings.showRulers ? 'bg-stone-900' : 'bg-stone-300'}`}
+                  >
+                    <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-amber-400 shadow transition duration-200 ease-in-out ${settings.showRulers ? 'translate-x-5' : 'translate-x-0'}`} />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -640,6 +798,16 @@ export const DeckControlPanel: React.FC<DeckControlPanelProps> = ({
                   <span className="text-[9.5px] text-amber-400 font-bold bg-stone-900 px-1.5 py-0.5 rounded border border-stone-800">
                     X: {settings.duplexOffsetX || 0}mm | Y: {settings.duplexOffsetY || 0}mm
                   </span>
+                </div>
+
+                <div className={`text-[9.5px] px-2 py-1 rounded border ${
+                  settings.duplexCalibrationLocked
+                    ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-300'
+                    : 'bg-amber-950/25 border-amber-700/40 text-amber-300'
+                }`}>
+                  {settings.duplexCalibrationLocked
+                    ? 'Auto-restore locked: this measured printer alignment survives restarts.'
+                    : 'Neutral LaserJet baseline: measure three sheets, then Save & Lock in the suite.'}
                 </div>
 
                 <div className="grid grid-cols-1 gap-1.5 font-sans">

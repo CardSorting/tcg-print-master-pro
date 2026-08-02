@@ -79,10 +79,19 @@
           box-sizing: border-box !important;
         }
 
-        /* Ensure background graphics (images/colors) are printed */
-        * {
+        /* Strip all filters, shadows, backdrops, and animations for high-speed print spooling */
+        *, *::before, *::after {
           -webkit-print-color-adjust: exact !important;
           print-color-adjust: exact !important;
+          box-shadow: none !important;
+          text-shadow: none !important;
+          filter: none !important;
+          -webkit-filter: none !important;
+          backdrop-filter: none !important;
+          transition: none !important;
+          animation: none !important;
+          transform-style: flat !important;
+          will-change: auto !important;
         }
       }
     </style>

@@ -31,6 +31,8 @@ export type ImpositionMode = 'sequential' | 'work-and-turn' | 'work-and-tumble' 
 export interface PrintSettings {
   pageSize: PageSize;
   cardFormat?: CardFormat;
+  customCardWidth?: number;
+  customCardHeight?: number;
   impositionMode?: ImpositionMode;
   printLayoutMode?: 'sheet' | 'single';
   idBadgeHole?: 'none' | 'lanyard-slot' | 'round-hole';
@@ -106,8 +108,16 @@ export interface PrintSettings {
   duplexCreepCaliper?: number; // paper caliper in mm e.g. 0.25mm / 10pt
   duplexFlipAnimation?: boolean; // 3D sheet flip animation
   duplexReferenceOrigin?: 'center' | 'gripper-lead' | 'side-lay' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
-  duplexSubstrateStock?: 'paper-80lb' | 'cover-100lb' | 'c2s-12pt' | 'linen-300gsm' | 'artboard-350gsm' | 'pvc-12pt';
+  duplexSubstrateStock?: 'plain-20lb' | 'plain-24lb' | 'laser-32lb' | 'laser-cover-65lb' | 'laser-cover-80lb';
   duplexCoupledShift?: boolean;
+  duplexCalibrationLocked?: boolean; // Preserve a measured printer correction when auto-align is run
+  duplexCalibrationSource?: 'nominal' | 'profile' | 'measured';
+  duplexCalibrationSavedAt?: string; // ISO timestamp for the last explicit calibration commit
+  duplexPrinterName?: string; // Exact LaserJet model, e.g. HP LaserJet Pro M404dn
+  duplexPaperTray?: 'auto' | 'tray-1' | 'tray-2' | 'tray-3' | 'manual-feed';
+  duplexCalibrationContextKey?: string; // Printer/tray/media/page/orientation/binding fingerprint
+  duplexMeasurementSampleCount?: number;
+  duplexResidualErrorMm?: number;
   showWipeInspector?: boolean;
   wipePosition?: number; // 0 to 100 percentage
   wipeMode?: 'horizontal' | 'vertical';
@@ -127,6 +137,7 @@ export interface PrintSettings {
   sheetOrientation: 'portrait' | 'landscape'; // entire paper orientation
   marginProfile: MarginProfile;
   imageFit?: 'cover' | 'contain';
+  cardsPerPage?: 'auto' | 1 | 2 | 3;
 }
 
 export interface PreflightItem {
@@ -142,4 +153,3 @@ export interface PreflightReport {
   score: number; // 0 - 100
   items: PreflightItem[];
 }
-
